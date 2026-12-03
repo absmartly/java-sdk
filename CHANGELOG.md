@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- After `setAttribute`, every later `getTreatment`, `peekTreatment`, `getVariableValue` or `peekVariableValue` re-checked the audience and assignment rules of the experiment it read, rebuilding the attribute map each time, until the assignment was rebuilt (about 0.6-1.4 us and 1.9-2.6 KB per read, depending on the attributes and rules, instead of about 60 ns and no allocation). Each cached assignment is now re-checked once per attribute change and once after a refresh. For attributes set with `setAttribute`, results and exposures are unchanged: an attribute change that flips an audience or assignment-rule result still changes the variant and records a new exposure, as before. Affected: `core-api` 1.7.0 to 1.10.0 and `core-api-java6` 1.8.0 to 1.10.0.
+- After `setAttribute`, every later `getTreatment`, `peekTreatment`, `getVariableValue` or `peekVariableValue` re-checked the audience and assignment rules of the experiment it read, rebuilding the attribute map each time, until the assignment was rebuilt (about 0.6-1.4 us and 1.9-2.6 KB per read, depending on the attributes and rules, instead of about 60 ns and no allocation). Each cached assignment is now re-checked once per attribute change and once after a refresh. For attributes set with `setAttribute`, assignments and exposures are the same as in 1.10.0: an attribute change that flips an audience or assignment-rule result is still applied on the next read, with the same variant and exposure 1.10.0 gives. Affected: `core-api` 1.7.0 to 1.10.0 and `core-api-java6` 1.8.0 to 1.10.0.
 
 ## 1.10.0 (2026-11-24)
 
