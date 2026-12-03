@@ -415,6 +415,59 @@ class ContextAttributeRevalidationTest extends TestUtils {
 		assertEquals(0, matcher.audiences.get());
 	}
 
+	// A read that starts and ends while no setAttribute is in progress must serve the variant of the
+	// attributes then set, even while other readers are rejecting and rebuilding the same assignment. A
+	// check that recorded a failed result would let such a read return the variant from before the change.
+	@Test
+	void readsBetweenAttributeChangesServeTheCurrentVariant() throws Exception {
+		final Context context = create(strictData());
+		context.setAttribute("age", 25);
+		assertEquals(1, context.getTreatment(EXP));
+
+		// Even: the setAttribute for this phase has completed; odd: one is in progress.
+		final AtomicInteger phase = new AtomicInteger(0);
+		final AtomicInteger checkedReads = new AtomicInteger();
+		final AtomicReference<String> failure = new AtomicReference<String>();
+		final long deadline = System.nanoTime() + 3_000_000_000L;
+		final int readers = 4 * Math.max(2, Runtime.getRuntime().availableProcessors());
+		final List<Thread> workers = new ArrayList<Thread>();
+		for (int t = 0; t < readers; ++t) {
+			final Thread worker = new Thread(() -> {
+				while ((System.nanoTime() < deadline) && (failure.get() == null)) {
+					final int before = phase.get();
+					final int variant = context.peekTreatment(EXP);
+					if (((before & 1) == 0) && (phase.get() == before)) {
+						final int expected = ((before / 2) % 2 == 0) ? 1 : 0;
+						if (variant != expected) {
+							failure.compareAndSet(null, "phase " + before + " served " + variant);
+						}
+						checkedReads.incrementAndGet();
+					}
+				}
+			});
+			workers.add(worker);
+			worker.start();
+		}
+		for (int i = 1; (System.nanoTime() < deadline) && (failure.get() == null); ++i) {
+			phase.incrementAndGet();
+			context.setAttribute("age", (i % 2 == 1) ? 10 : 25);
+			final int checked = checkedReads.get();
+			phase.incrementAndGet();
+			// Hold the phase until a reader made a checked read: the first reads race the rebuild.
+			final long holdUntil = System.nanoTime() + 1_000_000L;
+			while ((checkedReads.get() == checked) && (System.nanoTime() < holdUntil)) {
+				Thread.yield();
+			}
+		}
+		for (final Thread worker : workers) {
+			worker.join(10000);
+			assertFalse(worker.isAlive());
+		}
+
+		assertNull(failure.get());
+		assertTrue(checkedReads.get() > 0);
+	}
+
 	// Each switchback period slot is its own cached assignment and is checked once per attribute change.
 	@Test
 	void switchbackSlotsAreEachCheckedOncePerAttributeChange() {

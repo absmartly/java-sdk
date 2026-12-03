@@ -4,9 +4,10 @@
 
 ### Fixed
 
-- After `setAttribute`, every later `getTreatment`, `peekTreatment`, `getVariableValue` or `peekVariableValue` re-checked the audience and assignment rules of the experiment it read, rebuilding the attribute map each time, until the assignment was rebuilt (about 0.6 us and 1.9 KB per read instead of about 60 ns and no allocation). Each cached assignment is now re-checked once per attribute change and once after a refresh. Results and exposures are unchanged: an attribute change that flips an audience or assignment-rule result still changes the variant and records a new exposure, as before. Affected: `core-api` 1.7.0 to 1.10.0 and `core-api-java6` 1.9.0 to 1.10.0.
+- After `setAttribute`, every later `getTreatment`, `peekTreatment`, `getVariableValue` or `peekVariableValue` re-checked the audience and assignment rules of the experiment it read, rebuilding the attribute map each time, until the assignment was rebuilt (about 0.6-1.4 us and 1.9-2.6 KB per read, depending on the attributes and rules, instead of about 60 ns and no allocation). Each cached assignment is now re-checked once per attribute change and once after a refresh. For attributes set with `setAttribute`, results and exposures are unchanged: an attribute change that flips an audience or assignment-rule result still changes the variant and records a new exposure, as before. Affected: `core-api` 1.7.0 to 1.10.0 and `core-api-java6` 1.8.0 to 1.10.0.
+  - An attribute value changed in place after `setAttribute` (for example a `Map` you keep and modify), or a custom `AudienceMatcher` whose result changes without a `setAttribute`, is no longer picked up on reads that follow an unrelated `setAttribute`; 1.7.0 to 1.10.0 did so only because they re-checked on every such read. Call `setAttribute` again to apply such a change. This matches the JavaScript SDK.
 
-## 1.10.0 (2026-11-27)
+## 1.10.0 (2026-11-24)
 
 This release is backwards compatible with 1.9.0: the public API only gains members, and experiments that are not switchbacks are assigned, exposed and published exactly as in 1.9.0.
 

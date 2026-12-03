@@ -38,7 +38,7 @@ If you target Android 6.0 or earlier, a few extra steps are outlined below for i
 
 ## Upgrading to 1.10.1
 
-1.10.1 is a patch release with no behaviour change and needs no code changes. It removes a per-read cost that 1.7.0 to 1.10.0 added after `setAttribute`. See the [changelog](CHANGELOG.md).
+1.10.1 is a patch release and needs no code changes. It removes a per-read cost that 1.7.0 to 1.10.0 added after `setAttribute`; for attributes set with `setAttribute`, assignments and exposures are unchanged. To apply an attribute value you changed in place, call `setAttribute` again. See the [changelog](CHANGELOG.md).
 
 ## Upgrading to 1.10.0
 
