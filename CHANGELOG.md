@@ -4,7 +4,7 @@
 
 ### Changed
 
-- An attribute value changed in place after `setAttribute` (for example a `Map` you keep and modify), or a custom `AudienceMatcher` whose result changes without a `setAttribute`, is only picked up by the next check, which runs on the first read after a `setAttribute` (of any attribute) or a refresh. A change made after that check passed is no longer picked up by later reads; 1.7.0 to 1.10.0 picked it up only because they re-checked on every read after a `setAttribute`. Call `setAttribute` again to apply such a change. This matches the JavaScript SDK. The same applies to experiment data edited in place through `getData()`: the installed `ContextData` is read-only, and `refresh()` is the way to install changed experiment data.
+- An attribute value that you change in place after setting it (for example a `Map` you keep and modify), or a custom `AudienceMatcher` whose result changes on its own, is now only picked up by the check on the first read after a later `setAttribute` call (for any attribute). A change made after that check is no longer picked up by later reads; 1.7.0 to 1.10.0 picked it up only because they re-checked on every read after a `setAttribute`. To apply such a change, call `setAttribute` again. This matches the JavaScript SDK. Experiment data edited in place through `getData()` behaves the same way. Treat the installed `ContextData` as read-only, and use `refresh()` to install changed experiment data.
 
 ### Fixed
 
