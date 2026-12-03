@@ -1563,6 +1563,8 @@ public class Context implements Closeable {
 		Assignment[] holdoutAssignments;
 		Map<String, Object> variables = Collections.emptyMap();
 		int attrsSeq;
+		// The last successful rule and audience check (see attributesMatch); null until one ran.
+		volatile AttributesCheck attributesChecked;
 
 		// Switchback grid this assignment was resolved under; compared by switchbackConfigMatches.
 		boolean switchback;
@@ -1660,10 +1662,44 @@ public class Context implements Closeable {
 			return !assignment.assigned && !assignment.ruleOverride;
 		} else if (assignment.ruleOverride || Objects.equals(custom, assignment.customAssignment)) {
 			// A matching rule wins over a custom assignment, so a custom change is not staleness.
-			return experimentMatches(experiment, assignment) && ruleMatches(experiment, assignment)
-					&& audienceMatches(experiment.data, assignment);
+			return experimentMatches(experiment, assignment) && attributesMatch(experiment, assignment);
 		}
 		return false;
+	}
+
+	// ruleMatches and audienceMatches re-resolve against the current attributes whenever one was set
+	// since the assignment was built, which until the assignment is rebuilt would repeat on every read.
+	// A passing check is recorded with the attribute sequence and the installed ContextExperiment
+	// (replaced by every refresh) it ran against; while both are unchanged, it would pass again and is
+	// skipped. The other state the checks read cannot change their result in between: the assignment's
+	// own fields change only when it is rebuilt, and the one result a unit set later could change (a
+	// split rule resolved without its unit) is evicted by setUnit while unexposed and pinned once
+	// exposed. The record is written under the read lock: concurrent readers may overwrite each
+	// other's, which can only cause one more check, never skip one. setAttribute adds the attribute
+	// under the write lock before bumping attrsSeq_, so a recorded sequence was checked with every
+	// attribute it counts.
+	private boolean attributesMatch(final ContextExperiment experiment, final Assignment assignment) {
+		final int attrsSeq = attrsSeq_.get();
+		final AttributesCheck checked = assignment.attributesChecked;
+		if ((checked != null) && (checked.attrsSeq == attrsSeq) && (checked.experiment == experiment)) {
+			return true;
+		}
+
+		if (ruleMatches(experiment, assignment) && audienceMatches(experiment.data, assignment)) {
+			assignment.attributesChecked = new AttributesCheck(attrsSeq, experiment);
+			return true;
+		}
+		return false;
+	}
+
+	private static final class AttributesCheck {
+		AttributesCheck(int attrsSeq, ContextExperiment experiment) {
+			this.attrsSeq = attrsSeq;
+			this.experiment = experiment;
+		}
+
+		final int attrsSeq;
+		final ContextExperiment experiment;
 	}
 
 	// The slot's serving resolution: reused when this slot already read it (unless no linked unit was
