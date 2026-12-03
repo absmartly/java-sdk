@@ -249,6 +249,8 @@ final Context anotherContext = sdk.createContextWith(anotherContextConfig, conte
 assert(anotherContext.isReady()); // no need to wait
 ```
 
+The `ContextData` returned by `getData()` is shared with the context that installed it, so treat it as read-only. To change experiment definitions, call `refresh()`; do not edit that object in place.
+
 ### Refreshing the Context with Fresh Experiment Data
 
 For long-running contexts, the context is usually created once when the application is first started.

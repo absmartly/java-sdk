@@ -4,11 +4,11 @@
 
 ### Changed
 
-- An attribute value changed in place after `setAttribute` (for example a `Map` you keep and modify), or a custom `AudienceMatcher` whose result changes without a `setAttribute`, is no longer picked up on reads that follow an unrelated `setAttribute`; 1.7.0 to 1.10.0 did so only because they re-checked on every such read. Call `setAttribute` again to apply such a change. This matches the JavaScript SDK.
+- An attribute value changed in place after `setAttribute` (for example a `Map` you keep and modify), or a custom `AudienceMatcher` whose result changes without a `setAttribute`, is no longer picked up on reads that follow an unrelated `setAttribute`; 1.7.0 to 1.10.0 did so only because they re-checked on every such read. Call `setAttribute` again to apply such a change. This matches the JavaScript SDK. The same applies to experiment data edited in place through `getData()`: the installed `ContextData` is read-only, and `refresh()` is the way to install changed experiment data.
 
 ### Fixed
 
-- After `setAttribute`, every later `getTreatment`, `peekTreatment`, `getVariableValue` or `peekVariableValue` re-checked the audience and assignment rules of the experiment it read, rebuilding the attribute map each time, until the assignment was rebuilt (about 0.6-1.4 us and 1.9-2.6 KB per read, depending on the attributes and rules, instead of about 60 ns and no allocation). Each cached assignment is now re-checked once per attribute change and once after a refresh. For attributes set with `setAttribute`, assignments and exposures are the same as in 1.10.0: an attribute change that flips an audience or assignment-rule result is still applied on the next read, with the same variant and exposure 1.10.0 gives. Affected: `core-api` 1.7.0 to 1.10.0 and `core-api-java6` 1.8.0 to 1.10.0.
+- After `setAttribute`, every later `getTreatment`, `peekTreatment`, `getVariableValue` or `peekVariableValue` re-checked the audience and assignment rules of the experiment it read, rebuilding the attribute map each time, until the assignment was rebuilt (about 0.6-1.4 us and 1.9-2.6 KB per read, depending on the attributes and rules, instead of about 60 ns and no allocation). Once a check confirms a cached assignment, later reads reuse that result until an attribute is set or a refresh installs new experiment data. For attributes set with `setAttribute`, assignments and exposures are the same as in 1.10.0: an attribute change that flips an audience or assignment-rule result is still applied on the next read, with the same variant and exposure 1.10.0 gives. Affected: `core-api` 1.7.0 to 1.10.0 and `core-api-java6` 1.8.0 to 1.10.0.
 
 ## 1.10.0 (2026-11-24)
 

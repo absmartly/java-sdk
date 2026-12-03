@@ -25,8 +25,6 @@ import com.absmartly.sdk.json.Experiment;
 import com.absmartly.sdk.json.Exposure;
 import com.absmartly.sdk.json.PublishEvent;
 
-// A cached assignment is re-checked against the attributes once per attribute change, not on every
-// read: the audience and the assignment rules are evaluated again only after setAttribute or a refresh.
 class ContextAttributeRevalidationTest extends TestUtils {
 	static final String EXP = "exp_test_ab";
 	static final String SESSION_ID = "e791e240fcd3df7d238cfc285f475e8152fcc0ec";
@@ -468,7 +466,6 @@ class ContextAttributeRevalidationTest extends TestUtils {
 		assertTrue(checkedReads.get() > 0);
 	}
 
-	// Each switchback period slot is its own cached assignment and is checked once per attribute change.
 	@Test
 	void switchbackSlotsAreEachCheckedOncePerAttributeChange() {
 		final MutableClock sbClock = new MutableClock(ContextSwitchbackTest.ANCHOR);
