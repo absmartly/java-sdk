@@ -1,6 +1,16 @@
 # Changelog
 
-## 1.10.0 (unreleased)
+## 1.10.1 (unreleased)
+
+### Changed
+
+- An attribute value that you change in place after setting it (for example a `Map` you keep and modify), or a custom `AudienceMatcher` whose result changes on its own, is now only picked up by the check on the first read after a later `setAttribute` call (for any attribute). A change made after that check is no longer picked up by later reads; 1.7.0 to 1.10.0 picked it up only because they re-checked on every read after a `setAttribute`. To apply such a change, call `setAttribute` again. This matches the JavaScript SDK. Experiment data edited in place through `getData()` behaves the same way. Treat the installed `ContextData` as read-only, and use `refresh()` to install changed experiment data.
+
+### Fixed
+
+- After `setAttribute`, every later `getTreatment`, `peekTreatment`, `getVariableValue` or `peekVariableValue` re-checked the audience and assignment rules of the experiment it read, rebuilding the attribute map each time, until the assignment was rebuilt (about 0.6-1.4 us and 1.9-2.6 KB per read, depending on the attributes and rules, instead of about 60 ns and no allocation). Once a check confirms a cached assignment, later reads reuse that result until an attribute is set or a refresh installs new experiment data. For attributes set with `setAttribute`, assignments and exposures are the same as in 1.10.0: an attribute change that flips an audience or assignment-rule result is still applied on the next read, with the same variant and exposure 1.10.0 gives. Affected: `core-api` 1.7.0 to 1.10.0 and `core-api-java6` 1.8.0 to 1.10.0.
+
+## 1.10.0 (2026-11-24)
 
 This release is backwards compatible with 1.9.0: the public API only gains members, and experiments that are not switchbacks are assigned, exposed and published exactly as in 1.9.0.
 
