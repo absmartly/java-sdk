@@ -36,6 +36,10 @@ The `android.permission.INTERNET` permission is required. To add this permission
 If you target Android 6.0 or earlier, a few extra steps are outlined below for installation and initialization.
 
 
+## Upgrading to 1.10.2
+
+1.10.2 is a patch release and needs no code changes. The default HTTP client now asks for a gzip-compressed context and decodes it, and decodes Brotli when you add the optional `org.brotli:dec` artifact. See [Compressed context responses](#compressed-context-responses) and the [changelog](CHANGELOG.md).
+
 ## Upgrading to 1.10.1
 
 1.10.1 is a patch release. It removes a per-read cost that 1.7.0 to 1.10.0 added after `setAttribute`; for attributes set with `setAttribute`, assignments and exposures are unchanged and no code change is needed. An application that changes an attribute value in place after setting it (for example a `Map` it keeps and modifies) must call `setAttribute` again to apply the change. See the [changelog](CHANGELOG.md).
@@ -108,6 +112,29 @@ Java 6 and 7:
 
 #### Android 6.0 or earlier
 When targeting Android 6.0 or earlier, the default Java Security Provider will not work. Using [Conscrypt](https://github.com/google/conscrypt) is recommended. Follow these [instructions](https://github.com/google/conscrypt/blob/master/README.md) to install it as dependency.
+
+#### Compressed context responses
+
+The default HTTP client requests the context with `Accept-Encoding: gzip` and decodes gzip responses; this needs nothing extra. To also accept Brotli (`br`), which is usually smaller, add the optional decoder. The SDK finds it on the classpath at run time and then sends `Accept-Encoding: gzip, br`:
+
+```gradle
+dependencies {
+  implementation 'org.brotli:dec:0.1.2'
+}
+```
+
+```xml
+<dependency>
+    <groupId>org.brotli</groupId>
+    <artifactId>dec</artifactId>
+    <version>0.1.2</version>
+</dependency>
+```
+
+If you shrink your app with ProGuard or R8, keep the decoder, which the SDK looks up by name:
+```proguard
+-keep class org.brotli.dec.BrotliInputStream { <init>(java.io.InputStream); }
+```
 
 #### Proguard rules
 ProGuard is a command-line tool that reduces app size by shrinking bytecode and obfuscates the names of classes, fields and methods.

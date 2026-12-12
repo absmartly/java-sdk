@@ -1,0 +1,105 @@
+package com.absmartly.sdk.internal;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.zip.GZIPOutputStream;
+
+import org.junit.jupiter.api.Test;
+
+class ContentEncodingsTest {
+	static final byte[] JSON = "{\"experiments\":[]}".getBytes(StandardCharsets.UTF_8);
+	// brotli.compress(JSON)
+	static final byte[] JSON_BR = new byte[]{(byte) 139, 8, (byte) 128, 123, 34, 101, 120, 112, 101, 114, 105, 109,
+			101, 110, 116, 115, 34, 58, 91, 93, 125, 3};
+
+	static byte[] gzip(final byte[] bytes) throws IOException {
+		final ByteArrayOutputStream out = new ByteArrayOutputStream();
+		final GZIPOutputStream gzip = new GZIPOutputStream(out);
+		gzip.write(bytes);
+		gzip.close();
+		return out.toByteArray();
+	}
+
+	final ContentEncodings withBrotli = new ContentEncodings(
+			ContentEncodings.brotliDecoder(ContentEncodings.BROTLI_INPUT_STREAM));
+	final ContentEncodings withoutBrotli = new ContentEncodings(null);
+
+	@Test
+	void defaultFindsTheOptionalBrotliDecoder() {
+		assertNotNull(ContentEncodings.brotliDecoder(ContentEncodings.BROTLI_INPUT_STREAM));
+		assertEquals("gzip, br", ContentEncodings.get().acceptEncoding());
+	}
+
+	@Test
+	void brotliDecoderIsNullWhenTheClassIsMissingOrNotAStream() {
+		assertNull(ContentEncodings.brotliDecoder("org.brotli.dec.Missing"));
+		assertNull(ContentEncodings.brotliDecoder(String.class.getName()));
+	}
+
+	@Test
+	void acceptEncodingListsOnlyWhatCanBeDecoded() {
+		assertEquals("gzip, br", withBrotli.acceptEncoding());
+		assertEquals("gzip", withoutBrotli.acceptEncoding());
+	}
+
+	@Test
+	void returnsTheBodyWithoutContentEncoding() {
+		assertSame(JSON, withBrotli.decode(JSON, null));
+		assertArrayEquals(JSON, withBrotli.decode(JSON, "identity"));
+		assertArrayEquals(JSON, withBrotli.decode(JSON, ""));
+		assertNull(withBrotli.decode(null, "gzip"));
+		final byte[] empty = new byte[0];
+		assertSame(empty, withBrotli.decode(empty, "gzip"));
+	}
+
+	@Test
+	void decodesGzip() throws IOException {
+		assertArrayEquals(JSON, withoutBrotli.decode(gzip(JSON), "gzip"));
+		assertArrayEquals(JSON, withoutBrotli.decode(gzip(JSON), " GZIP "));
+		assertArrayEquals(JSON, withoutBrotli.decode(gzip(JSON), "x-gzip"));
+	}
+
+	@Test
+	void decodesBrotli() {
+		assertArrayEquals(JSON, withBrotli.decode(JSON_BR, "br"));
+		assertArrayEquals(JSON, withBrotli.decode(JSON_BR, "Br"));
+	}
+
+	@Test
+	void undoesStackedCodingsLastAppliedFirst() throws IOException {
+		assertArrayEquals(JSON, withBrotli.decode(gzip(JSON_BR), "br, gzip"));
+		assertArrayEquals(JSON, withBrotli.decode(gzip(gzip(JSON)), "gzip,identity, gzip"));
+	}
+
+	@Test
+	void returnsTheBodyUnchangedWhenItCannotBeDecoded() throws IOException {
+		assertSame(JSON_BR, withoutBrotli.decode(JSON_BR, "br"));
+		assertSame(JSON, withBrotli.decode(JSON, "zstd"));
+		assertSame(JSON, withBrotli.decode(JSON, "gzip"));
+		assertSame(JSON, withBrotli.decode(JSON, "br"));
+		final byte[] gzipped = gzip(JSON);
+		assertSame(gzipped, withBrotli.decode(gzipped, "deflate, gzip"));
+	}
+
+	public static class ThrowingStream extends InputStream {
+		public ThrowingStream(final InputStream in) {
+			throw new IllegalStateException("no decoder");
+		}
+
+		@Override
+		public int read() {
+			return -1;
+		}
+	}
+
+	@Test
+	void returnsTheBodyUnchangedWhenTheDecoderFailsToConstruct() {
+		final ContentEncodings throwing = new ContentEncodings(
+				ContentEncodings.brotliDecoder(ThrowingStream.class.getName()));
+		assertSame(JSON_BR, throwing.decode(JSON_BR, "br"));
+	}
+}

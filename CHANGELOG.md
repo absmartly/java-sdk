@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.10.2 (unreleased)
+
+### Added
+
+- The default HTTP client (`DefaultHTTPClient`, used unless you pass your own `HTTPClient`) now asks for a compressed context: the `GET /context` request sends `Accept-Encoding: gzip`, and the SDK decodes a gzip response. Earlier versions sent no `Accept-Encoding` and failed to load a context that a server or proxy sent gzip-compressed anyway. Responses without `Content-Encoding` are read as before.
+- Brotli (`br`) responses are decoded when the optional `org.brotli:dec` artifact (MIT licence, about 100 KB, no dependencies) is on the classpath; the request then sends `Accept-Encoding: gzip, br`. The SDK declares it as an optional dependency, so it is not installed unless you add it yourself. See [Compressed context responses](README.md#compressed-context-responses).
+
+### Changed
+
+- Affected: applications that use the default HTTP client. If you pass an `Accept-Encoding` header yourself through `HTTPClient.get`, it is sent unchanged and the body is returned as received, as before. A response whose `Content-Encoding` the SDK cannot decode (for example `br` without `org.brotli:dec`, or `zstd`) is returned unchanged, as before, with a warning in the log. `PUT` and `POST` requests (publishing) are not changed. Custom `HTTPClient` implementations are not affected.
+
 ## 1.10.1 (2026-12-10)
 
 ### Changed

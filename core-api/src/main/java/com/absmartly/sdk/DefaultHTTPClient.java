@@ -18,12 +18,15 @@ import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManagerBu
 import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
 import org.apache.hc.core5.concurrent.FutureCallback;
 import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.Header;
+import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http2.HttpVersionPolicy;
 import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.ssl.SSLContexts;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
 
+import com.absmartly.sdk.internal.ContentEncodings;
 import com.absmartly.sdk.internal.Futures;
 
 public class DefaultHTTPClient implements HTTPClient {
@@ -103,23 +106,30 @@ public class DefaultHTTPClient implements HTTPClient {
 	@Override
 	public CompletableFuture<Response> get(@Nonnull final String url, @Nullable final Map<String, String> query,
 			@Nullable final Map<String, String> headers) {
-		return request(buildRequest(SimpleRequestBuilder.get(url), query, headers, null));
+		// Ask for a compressed body and decode it, unless the caller sent its own Accept-Encoding: then the body is
+		// returned as received, as before.
+		final boolean decode = !hasHeader(headers, HttpHeaders.ACCEPT_ENCODING);
+		final SimpleRequestBuilder request = SimpleRequestBuilder.get(url);
+		if (decode) {
+			request.setHeader(HttpHeaders.ACCEPT_ENCODING, ContentEncodings.get().acceptEncoding());
+		}
+		return request(buildRequest(request, query, headers, null), decode);
 	}
 
 	@Override
 	public CompletableFuture<Response> put(@Nonnull final String url, @Nullable final Map<String, String> query,
 			@Nullable final Map<String, String> headers,
 			@Nonnull byte[] body) {
-		return request(buildRequest(SimpleRequestBuilder.put(url), query, headers, body));
+		return request(buildRequest(SimpleRequestBuilder.put(url), query, headers, body), false);
 	}
 
 	@Override
 	public CompletableFuture<Response> post(@Nonnull final String url, @Nullable final Map<String, String> query,
 			@Nullable final Map<String, String> headers, @Nonnull final byte[] body) {
-		return request(buildRequest(SimpleRequestBuilder.post(url), query, headers, body));
+		return request(buildRequest(SimpleRequestBuilder.post(url), query, headers, body), false);
 	}
 
-	private CompletableFuture<Response> request(final SimpleHttpRequest request) {
+	private CompletableFuture<Response> request(final SimpleHttpRequest request, final boolean decode) {
 		final CompletableFuture<Response> future = Futures.incomplete();
 
 		try {
@@ -129,7 +139,10 @@ public class DefaultHTTPClient implements HTTPClient {
 					final int statusCode = result.getCode();
 					final String responseMessage = result.getReasonPhrase();
 					final ContentType contentType = result.getContentType();
-					final byte[] body = result.getBodyBytes();
+					final byte[] body = decode
+							? ContentEncodings.get().decode(result.getBodyBytes(),
+									contentEncoding(result.getHeaders(HttpHeaders.CONTENT_ENCODING)))
+							: result.getBodyBytes();
 
 					future.complete(new DefaultResponse(statusCode, responseMessage,
 							(contentType != null) ? contentType.getMimeType() : null, body));
@@ -150,6 +163,32 @@ public class DefaultHTTPClient implements HTTPClient {
 		}
 
 		return future;
+	}
+
+	private static boolean hasHeader(final Map<String, String> headers, final String name) {
+		if (headers != null) {
+			for (final String key : headers.keySet()) {
+				if (name.equalsIgnoreCase(key)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static String contentEncoding(final Header[] headers) {
+		if (headers == null || headers.length == 0) {
+			return null;
+		}
+
+		final StringBuilder codings = new StringBuilder();
+		for (final Header header : headers) {
+			if (codings.length() > 0) {
+				codings.append(',');
+			}
+			codings.append(header.getValue());
+		}
+		return codings.toString();
 	}
 
 	private HttpVersionPolicy translateVersionPolicy(HTTPVersionPolicy httpVersionPolicy) {
