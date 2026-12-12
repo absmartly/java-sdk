@@ -40,3 +40,39 @@ tasks.register("testJacksonNext", Test) {
 }
 
 check.dependsOn "testJacksonNext"
+
+
+// Applications resolve their own httpclient5. From 5.6 it decodes responses itself unless DefaultHTTPClient turns
+// that off, so the HTTP tests also run against the newest 5.6.
+def httpClientNextVersion = "5.6.6"
+
+configurations {
+	httpClientNextTestRuntime {
+		extendsFrom configurations.testImplementation, configurations.testRuntimeOnly, configurations.brotliImplementation
+		canBeConsumed = false
+		resolutionStrategy.eachDependency { details ->
+			if (details.requested.group == "org.apache.httpcomponents.client5") {
+				details.useVersion httpClientNextVersion
+			}
+		}
+	}
+}
+
+tasks.register("testHttpClientNext", Test) {
+	description = "Runs the HTTP client tests against httpclient5 ${httpClientNextVersion}."
+	group = "verification"
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.output + sourceSets.main.output + configurations.httpClientNextTestRuntime
+	useJUnitPlatform()
+	jvmArgs test.jvmArgs
+	filter {
+		includeTestsMatching "com.absmartly.sdk.DefaultHTTPClientTest"
+		includeTestsMatching "com.absmartly.sdk.ContextFetchCompressionTest"
+		includeTestsMatching "com.absmartly.sdk.LocalHttpServerIntegrationTest"
+	}
+	jacoco {
+		enabled = false
+	}
+}
+
+check.dependsOn "testHttpClientNext"

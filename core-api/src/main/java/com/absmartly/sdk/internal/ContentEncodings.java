@@ -22,6 +22,10 @@ public final class ContentEncodings {
 
 	static final String BROTLI_INPUT_STREAM = "org.brotli.dec.BrotliInputStream";
 
+	// A decoded body larger than this is not a context: it is left encoded (and fails to parse) rather than exhaust
+	// the heap.
+	static final int MAX_DECODED_LENGTH = 64 * 1024 * 1024;
+
 	private static final ContentEncodings DEFAULT = new ContentEncodings(brotliDecoder(BROTLI_INPUT_STREAM));
 
 	public static ContentEncodings get() {
@@ -37,7 +41,12 @@ public final class ContentEncodings {
 	}
 
 	ContentEncodings(final Constructor<? extends InputStream> brotliDecoder) {
+		this(brotliDecoder, MAX_DECODED_LENGTH);
+	}
+
+	ContentEncodings(final Constructor<? extends InputStream> brotliDecoder, final int maxDecodedLength) {
 		brotliDecoder_ = brotliDecoder;
+		maxDecodedLength_ = maxDecodedLength;
 		acceptEncoding_ = brotliDecoder != null ? "gzip, br" : "gzip";
 	}
 
@@ -48,7 +57,8 @@ public final class ContentEncodings {
 
 	/**
 	 * Undoes the codings listed in a Content-Encoding value, last applied first. The body is returned unchanged when
-	 * there is no Content-Encoding, when it lists a coding this class cannot undo, or when decoding fails.
+	 * there is no Content-Encoding, when it lists a coding this class cannot undo, when decoding fails, or when the
+	 * decoded body would exceed {@link #MAX_DECODED_LENGTH} bytes.
 	 */
 	public byte[] decode(final byte[] body, final String contentEncoding) {
 		if (body == null || body.length == 0 || contentEncoding == null) {
@@ -64,28 +74,36 @@ public final class ContentEncodings {
 				if (coding.length() == 0 || coding.equals("identity")) {
 					continue;
 				} else if (coding.equals("gzip") || coding.equals("x-gzip")) {
-					decoded = readFully(new GZIPInputStream(encoded));
+					decoded = readFully(new GZIPInputStream(encoded), maxDecodedLength_);
 				} else if (coding.equals("br") && brotliDecoder_ != null) {
-					decoded = readFully(brotliDecoder_.newInstance(encoded));
+					decoded = readFully(brotliDecoder_.newInstance(encoded), maxDecodedLength_);
 				} else {
 					log.warn("Cannot decode response with Content-Encoding '{}'", contentEncoding);
 					return body;
 				}
 			}
 		} catch (Exception e) {
-			final Throwable cause = (e instanceof InvocationTargetException && e.getCause() != null) ? e.getCause() : e;
-			log.warn("Failed to decode response with Content-Encoding '{}': {}", contentEncoding, cause.toString());
+			log.warn("Failed to decode response with Content-Encoding '{}': {}", contentEncoding, failure(e));
 			return body;
 		}
 		return decoded;
 	}
 
-	private static byte[] readFully(final InputStream stream) throws IOException {
+	// What went wrong, without the reflection wrapper of a decoder that failed to construct.
+	static String failure(final Exception e) {
+		final Throwable cause = (e instanceof InvocationTargetException && e.getCause() != null) ? e.getCause() : e;
+		return cause.toString();
+	}
+
+	private static byte[] readFully(final InputStream stream, final int maxLength) throws IOException {
 		try {
 			final ByteArrayOutputStream out = new ByteArrayOutputStream();
 			final byte[] buffer = new byte[8192];
 			int read;
 			while ((read = stream.read(buffer)) != -1) {
+				if (read > maxLength - out.size()) {
+					throw new IOException("decoded body exceeds " + maxLength + " bytes");
+				}
 				out.write(buffer, 0, read);
 			}
 			return out.toByteArray();
@@ -95,5 +113,6 @@ public final class ContentEncodings {
 	}
 
 	private final Constructor<? extends InputStream> brotliDecoder_;
+	private final int maxDecodedLength_;
 	private final String acceptEncoding_;
 }

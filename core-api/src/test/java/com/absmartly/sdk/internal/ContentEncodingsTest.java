@@ -3,8 +3,10 @@ package com.absmartly.sdk.internal;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
 import java.util.zip.GZIPOutputStream;
 
@@ -101,5 +103,37 @@ class ContentEncodingsTest {
 		final ContentEncodings throwing = new ContentEncodings(
 				ContentEncodings.brotliDecoder(ThrowingStream.class.getName()));
 		assertSame(JSON_BR, throwing.decode(JSON_BR, "br"));
+	}
+
+	@Test
+	void failureNamesTheDecodersOwnError() {
+		final IllegalStateException cause = new IllegalStateException("no decoder");
+		assertEquals(cause.toString(), ContentEncodings.failure(new InvocationTargetException(cause)));
+		assertEquals("java.lang.reflect.InvocationTargetException",
+				ContentEncodings.failure(new InvocationTargetException(null)));
+		assertEquals("java.io.EOFException: x", ContentEncodings.failure(new EOFException("x")));
+	}
+
+	@Test
+	void leavesABodyThatDecodesPastTheLimitEncoded() throws IOException {
+		final byte[] zeros = gzip(new byte[100000]);
+		final ContentEncodings limited = new ContentEncodings(null, 99999);
+		assertSame(zeros, limited.decode(zeros, "gzip"));
+		assertEquals(100000, new ContentEncodings(null, 100000).decode(zeros, "gzip").length);
+		assertEquals(64 * 1024 * 1024, ContentEncodings.MAX_DECODED_LENGTH);
+	}
+
+	@Test
+	void theDefaultLimitStopsAGzipBomb() throws IOException {
+		// 65 MB of zeros gzip to about 64 KB; decoding stops at the 64 MB limit instead of reading on.
+		final ByteArrayOutputStream out = new ByteArrayOutputStream();
+		final GZIPOutputStream gzip = new GZIPOutputStream(out);
+		final byte[] chunk = new byte[1024 * 1024];
+		for (int i = 0; i < 65; ++i) {
+			gzip.write(chunk);
+		}
+		gzip.close();
+		final byte[] bomb = out.toByteArray();
+		assertSame(bomb, ContentEncodings.get().decode(bomb, "gzip"));
 	}
 }

@@ -9,6 +9,7 @@ def httpClientVersion = "5.1.3"
 java {
 	registerFeature("brotli") {
 		usingSourceSet(sourceSets.main)
+		capability(GROUP_ID, "${project.name}-brotli", VERSION)
 	}
 }
 

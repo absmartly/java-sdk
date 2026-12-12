@@ -53,7 +53,10 @@ public class DefaultHTTPClient implements HTTPClient {
 				.setTlsStrategy(new DefaultClientTlsStrategy(sslContext))
 				.build();
 
-		final CloseableHttpAsyncClient httpClient = HttpAsyncClientBuilder.create()
+		final HttpAsyncClientBuilder builder = HttpAsyncClientBuilder.create();
+		disableContentCompression(builder);
+
+		final CloseableHttpAsyncClient httpClient = builder
 				.disableCookieManagement()
 				.evictExpiredConnections()
 				.evictIdleConnections(TimeValue.ofMilliseconds(config.getConnectionKeepAlive()))
@@ -70,6 +73,19 @@ public class DefaultHTTPClient implements HTTPClient {
 		httpClient.start();
 
 		this.httpClient_ = httpClient;
+	}
+
+	// httpclient5 5.6 and later decode responses themselves (br only with Brotli4j) unless told not to. An application
+	// may resolve such a version: turn it off so the SDK's own decoding, which matches its Accept-Encoding, is the only
+	// one. Earlier versions have no such method and do not decode.
+	static void disableContentCompression(final HttpAsyncClientBuilder builder) {
+		try {
+			builder.getClass().getMethod("disableContentCompression").invoke(builder);
+		} catch (NoSuchMethodException e) {
+			// httpclient5 before 5.6
+		} catch (Exception e) {
+			throw new IllegalStateException("Cannot disable httpclient5 content compression", e);
+		}
 	}
 
 	static class DefaultResponse implements HTTPClient.Response {
@@ -136,16 +152,21 @@ public class DefaultHTTPClient implements HTTPClient {
 			httpClient_.execute(request, new FutureCallback<SimpleHttpResponse>() {
 				@Override
 				public void completed(SimpleHttpResponse result) {
-					final int statusCode = result.getCode();
-					final String responseMessage = result.getReasonPhrase();
-					final ContentType contentType = result.getContentType();
-					final byte[] body = decode
-							? ContentEncodings.get().decode(result.getBodyBytes(),
-									contentEncoding(result.getHeaders(HttpHeaders.CONTENT_ENCODING)))
-							: result.getBodyBytes();
+					try {
+						final int statusCode = result.getCode();
+						final String responseMessage = result.getReasonPhrase();
+						final ContentType contentType = result.getContentType();
+						final byte[] body = decode
+								? ContentEncodings.get().decode(result.getBodyBytes(),
+										contentEncoding(result.getHeaders(HttpHeaders.CONTENT_ENCODING)))
+								: result.getBodyBytes();
 
-					future.complete(new DefaultResponse(statusCode, responseMessage,
-							(contentType != null) ? contentType.getMimeType() : null, body));
+						future.complete(new DefaultResponse(statusCode, responseMessage,
+								(contentType != null) ? contentType.getMimeType() : null, body));
+					} catch (Throwable e) {
+						// For example an OutOfMemoryError while decoding: fail the request, never leave it pending.
+						future.completeExceptionally(e);
+					}
 				}
 
 				@Override

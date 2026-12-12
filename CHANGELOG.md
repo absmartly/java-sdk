@@ -4,12 +4,14 @@
 
 ### Added
 
-- The default HTTP client (`DefaultHTTPClient`, used unless you pass your own `HTTPClient`) now asks for a compressed context: the `GET /context` request sends `Accept-Encoding: gzip`, and the SDK decodes a gzip response. Earlier versions sent no `Accept-Encoding` and failed to load a context that a server or proxy sent gzip-compressed anyway. Responses without `Content-Encoding` are read as before.
-- Brotli (`br`) responses are decoded when the optional `org.brotli:dec` artifact (MIT licence, about 100 KB, no dependencies) is on the classpath; the request then sends `Accept-Encoding: gzip, br`. The SDK declares it as an optional dependency, so it is not installed unless you add it yourself. See [Compressed context responses](README.md#compressed-context-responses).
+- Brotli (`br`) responses are decoded when the optional `org.brotli:dec` artifact (MIT licence, about 100 KB, pure Java, no dependencies) is on the classpath. The SDK declares it as an optional dependency, so it is not installed unless you add it yourself. See [Compressed context responses](README.md#compressed-context-responses).
 
 ### Changed
 
-- Affected: applications that use the default HTTP client. If you pass an `Accept-Encoding` header yourself through `HTTPClient.get`, it is sent unchanged and the body is returned as received, as before. A response whose `Content-Encoding` the SDK cannot decode (for example `br` without `org.brotli:dec`, or `zstd`) is returned unchanged, as before, with a warning in the log. `PUT` and `POST` requests (publishing) are not changed. Custom `HTTPClient` implementations are not affected.
+- The default HTTP client (`DefaultHTTPClient`, used unless you pass your own `HTTPClient`) now asks for compressed responses: every `get`, which the SDK uses to fetch the context, sends `Accept-Encoding: gzip` (`gzip, br` with `org.brotli:dec`), and the response is decoded as its `Content-Encoding` says. Earlier versions sent no `Accept-Encoding` and failed to load a context that a server or proxy sent gzip-compressed anyway. Affected: applications that use the default HTTP client; custom `HTTPClient` implementations are not affected.
+  - A response without `Content-Encoding` is read as before. One whose `Content-Encoding` the SDK cannot decode (for example `br` without `org.brotli:dec`, or `zstd`), that fails to decode, or that would decode to more than 64 MB is returned as received, as before, with a warning in the log.
+  - If you pass your own `Accept-Encoding` header to `get`, it is sent unchanged and the body is returned as received, as before. `put` and `post` (publishing) are not changed.
+  - httpclient5 5.6 and later (if your build resolves one instead of the declared 5.1.3) decode responses themselves, with br only through Brotli4j. The default HTTP client turns that off, so the SDK's own decoding, which matches its `Accept-Encoding`, is the only one with every httpclient5 version.
 
 ## 1.10.1 (2026-12-10)
 

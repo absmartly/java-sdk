@@ -291,6 +291,60 @@ class DefaultHTTPClientTest extends TestUtils {
 	}
 
 	@Test
+	void getFailsWhenReadingTheResponseThrows() {
+		try (final MockedStatic<HttpAsyncClientBuilder> builderStatic = Mockito
+				.mockStatic(HttpAsyncClientBuilder.class)) {
+			//noinspection ResultOfMethodCallIgnored
+			builderStatic.when(HttpAsyncClientBuilder::create).thenReturn(asyncHTTPClientBuilder);
+
+			final DefaultHTTPClient httpClient = DefaultHTTPClient.create(DefaultHTTPClientConfig.create());
+			final OutOfMemoryError error = new OutOfMemoryError("decoding");
+
+			when(asyncHTTPClient.execute(any(), any())).thenAnswer(invocation -> {
+				final SimpleHttpResponse response = mock(SimpleHttpResponse.class);
+				when(response.getCode()).thenReturn(200);
+				when(response.getBodyBytes()).thenThrow(error);
+				final FutureCallback<SimpleHttpResponse> callback = invocation.getArgument(1);
+				callback.completed(response);
+				return null;
+			});
+
+			final CompletableFuture<HTTPClient.Response> responseFuture = httpClient
+					.get("https://api.absmartly.com/v1/context", null, null);
+			assertSame(error, assertThrows(CompletionException.class, responseFuture::join).getCause());
+		}
+	}
+
+	public static class BuilderWithContentCompression extends HttpAsyncClientBuilder {
+		int disabled;
+
+		public BuilderWithContentCompression disableContentCompression() {
+			++disabled;
+			return this;
+		}
+	}
+
+	public static class BuilderFailingContentCompression extends HttpAsyncClientBuilder {
+		public BuilderFailingContentCompression disableContentCompression() {
+			throw new UnsupportedOperationException("no");
+		}
+	}
+
+	@Test
+	void disableContentCompressionWhereTheBuilderHasIt() {
+		final BuilderWithContentCompression withIt = new BuilderWithContentCompression();
+		DefaultHTTPClient.disableContentCompression(withIt);
+		assertEquals(1, withIt.disabled);
+
+		// httpclient5 before 5.6: nothing to turn off.
+		assertDoesNotThrow(() -> DefaultHTTPClient.disableContentCompression(HttpAsyncClientBuilder.create()));
+
+		final IllegalStateException failure = assertThrows(IllegalStateException.class,
+				() -> DefaultHTTPClient.disableContentCompression(new BuilderFailingContentCompression()));
+		assertEquals("Cannot disable httpclient5 content compression", failure.getMessage());
+	}
+
+	@Test
 	void getExceptionallyConnection() {
 		try (final MockedStatic<HttpAsyncClientBuilder> builderStatic = Mockito
 				.mockStatic(HttpAsyncClientBuilder.class)) {
