@@ -291,7 +291,7 @@ class DefaultHTTPClientTest extends TestUtils {
 	}
 
 	@Test
-	void getFailsWhenReadingTheResponseThrows() {
+	void getFailsWhenReadingTheResponseThrowsOnTheReactorThread() {
 		try (final MockedStatic<HttpAsyncClientBuilder> builderStatic = Mockito
 				.mockStatic(HttpAsyncClientBuilder.class)) {
 			//noinspection ResultOfMethodCallIgnored
@@ -304,14 +304,18 @@ class DefaultHTTPClientTest extends TestUtils {
 				final SimpleHttpResponse response = mock(SimpleHttpResponse.class);
 				when(response.getCode()).thenReturn(200);
 				when(response.getBodyBytes()).thenThrow(error);
+				// As in production, the callback runs on the I/O reactor thread, after execute has returned.
 				final FutureCallback<SimpleHttpResponse> callback = invocation.getArgument(1);
-				callback.completed(response);
+				final Thread reactor = new Thread(() -> callback.completed(response));
+				reactor.setUncaughtExceptionHandler((thread, e) -> {});
+				reactor.start();
 				return null;
 			});
 
 			final CompletableFuture<HTTPClient.Response> responseFuture = httpClient
 					.get("https://api.absmartly.com/v1/context", null, null);
-			assertSame(error, assertThrows(CompletionException.class, responseFuture::join).getCause());
+			assertSame(error, assertThrows(ExecutionException.class,
+					() -> responseFuture.get(5, TimeUnit.SECONDS)).getCause());
 		}
 	}
 

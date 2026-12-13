@@ -68,13 +68,13 @@ Context reads retain the 1.6.3 lifecycle behavior. Before ready they throw `"ABS
 
 #### Gradle
 
-To install the ABSmartly SDK, place the following in your `build.gradle`. The latest version is 1.10.1; see Maven Central for newer releases.
+To install the ABSmartly SDK, place the following in your `build.gradle`. The latest version is 1.10.2; see Maven Central for newer releases.
 
 Java 8 and later, Android API level 24 and later:
 
 ```gradle
 dependencies {
-  implementation 'com.absmartly.sdk:core-api:1.10.1'
+  implementation 'com.absmartly.sdk:core-api:1.10.2'
 }
 ```
 
@@ -82,13 +82,13 @@ Java 6 and 7, Android below API level 24:
 
 ```gradle
 dependencies {
-  implementation 'com.absmartly.sdk:core-api-java6:1.10.1'
+  implementation 'com.absmartly.sdk:core-api-java6:1.10.2'
 }
 ```
 
 #### Maven
 
-To install the ABSmartly SDK, place the following in your `pom.xml`. The latest version is 1.10.1; see Maven Central for newer releases.
+To install the ABSmartly SDK, place the following in your `pom.xml`. The latest version is 1.10.2; see Maven Central for newer releases.
 
 Java 8 and later:
 
@@ -96,7 +96,7 @@ Java 8 and later:
 <dependency>
     <groupId>com.absmartly.sdk</groupId>
     <artifactId>core-api</artifactId>
-    <version>1.10.1</version>
+    <version>1.10.2</version>
 </dependency>
 ```
 
@@ -106,7 +106,7 @@ Java 6 and 7:
 <dependency>
     <groupId>com.absmartly.sdk</groupId>
     <artifactId>core-api-java6</artifactId>
-    <version>1.10.1</version>
+    <version>1.10.2</version>
 </dependency>
 ```
 
