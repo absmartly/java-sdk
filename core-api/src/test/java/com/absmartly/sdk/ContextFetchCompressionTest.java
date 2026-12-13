@@ -51,8 +51,7 @@ class ContextFetchCompressionTest extends TestUtils {
 			final String accept = exchange.getRequestHeaders().getFirst("Accept-Encoding");
 			acceptEncodings.add(accept != null ? accept : "<none>");
 			final InputStream request = exchange.getRequestBody();
-			while (request.read() != -1) {
-			}
+			while (request.read() != -1) {}
 
 			final byte[] gzipped = gzip(RAW);
 			exchange.getResponseHeaders().set("Content-Type", "application/json");

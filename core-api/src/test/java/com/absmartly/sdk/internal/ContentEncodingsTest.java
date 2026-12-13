@@ -5,10 +5,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPOutputStream;
 
 import org.junit.jupiter.api.Test;
@@ -78,6 +80,8 @@ class ContentEncodingsTest {
 		assertSame(JSON, withBrotli.decode(JSON, "br"));
 		final byte[] gzipped = gzip(JSON);
 		assertSame(gzipped, withBrotli.decode(gzipped, "deflate, gzip"));
+		// gzip is undone, then br fails on the result: the body as received, not the half-decoded one.
+		assertSame(gzipped, withBrotli.decode(gzipped, "br, gzip"));
 	}
 
 	public static class ThrowingStream extends InputStream {
@@ -128,5 +132,28 @@ class ContentEncodingsTest {
 		gzip.close();
 		final byte[] bomb = out.toByteArray();
 		assertSame(bomb, ContentEncodings.get().decode(bomb, "gzip"));
+	}
+
+	public static class ClosingCounter extends FilterInputStream {
+		static final AtomicInteger closed = new AtomicInteger();
+
+		public ClosingCounter(final InputStream in) {
+			super(in);
+		}
+
+		@Override
+		public void close() throws IOException {
+			closed.incrementAndGet();
+			super.close();
+		}
+	}
+
+	@Test
+	void closesTheDecoderStream() {
+		final ContentEncodings counting = new ContentEncodings(
+				ContentEncodings.brotliDecoder(ClosingCounter.class.getName()));
+		ClosingCounter.closed.set(0);
+		assertArrayEquals(JSON, counting.decode(JSON, "br"));
+		assertEquals(1, ClosingCounter.closed.get());
 	}
 }
