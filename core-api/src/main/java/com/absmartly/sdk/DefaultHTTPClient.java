@@ -53,16 +53,16 @@ public class DefaultHTTPClient implements HTTPClient {
 				.setTlsStrategy(new DefaultClientTlsStrategy(sslContext))
 				.build();
 
-		final HttpAsyncClientBuilder builder = HttpAsyncClientBuilder.create();
-		disableContentCompression(builder);
-
-		final CloseableHttpAsyncClient httpClient = builder
+		final CloseableHttpAsyncClient httpClient = HttpAsyncClientBuilder.create()
 				.disableCookieManagement()
 				.evictExpiredConnections()
 				.evictIdleConnections(TimeValue.ofMilliseconds(config.getConnectionKeepAlive()))
 				.setConnectionManager(connectionManager)
 				.setVersionPolicy(translateVersionPolicy(config.getHTTPVersionPolicy()))
+				// httpclient5 5.6 and later negotiate and decode compression themselves (br only with Brotli4j) unless
+				// this is off. Applications may resolve such a version; the SDK does its own negotiation and decoding.
 				.setDefaultRequestConfig(RequestConfig.custom()
+						.setContentCompressionEnabled(false)
 						.setConnectionKeepAlive(TimeValue.ofMilliseconds(config.getConnectionKeepAlive()))
 						.setConnectTimeout(Timeout.ofMilliseconds(config.getConnectTimeout()))
 						.setConnectionRequestTimeout(Timeout.ofMilliseconds(config.getConnectionRequestTimeout()))
@@ -73,19 +73,6 @@ public class DefaultHTTPClient implements HTTPClient {
 		httpClient.start();
 
 		this.httpClient_ = httpClient;
-	}
-
-	// httpclient5 5.6 and later decode responses themselves (br only with Brotli4j) unless told not to. An application
-	// may resolve such a version: turn it off so the SDK's own decoding, which matches its Accept-Encoding, is the only
-	// one. Earlier versions have no such method and do not decode.
-	static void disableContentCompression(final HttpAsyncClientBuilder builder) {
-		try {
-			builder.getClass().getMethod("disableContentCompression").invoke(builder);
-		} catch (NoSuchMethodException e) {
-			// httpclient5 before 5.6
-		} catch (Exception e) {
-			throw new IllegalStateException("Cannot disable httpclient5 content compression", e);
-		}
 	}
 
 	static class DefaultResponse implements HTTPClient.Response {
@@ -122,14 +109,12 @@ public class DefaultHTTPClient implements HTTPClient {
 	@Override
 	public CompletableFuture<Response> get(@Nonnull final String url, @Nullable final Map<String, String> query,
 			@Nullable final Map<String, String> headers) {
-		// Ask for a compressed body and decode it, unless the caller sent its own Accept-Encoding: then the body is
-		// returned as received, as before.
-		final boolean decode = !hasHeader(headers, HttpHeaders.ACCEPT_ENCODING);
-		final SimpleRequestBuilder request = SimpleRequestBuilder.get(url);
+		final SimpleHttpRequest request = buildRequest(SimpleRequestBuilder.get(url), query, headers, null);
+		final boolean decode = !request.containsHeader(HttpHeaders.ACCEPT_ENCODING);
 		if (decode) {
 			request.setHeader(HttpHeaders.ACCEPT_ENCODING, ContentEncodings.get().acceptEncoding());
 		}
-		return request(buildRequest(request, query, headers, null), decode);
+		return request(request, decode);
 	}
 
 	@Override
@@ -184,17 +169,6 @@ public class DefaultHTTPClient implements HTTPClient {
 		}
 
 		return future;
-	}
-
-	private static boolean hasHeader(final Map<String, String> headers, final String name) {
-		if (headers != null) {
-			for (final String key : headers.keySet()) {
-				if (name.equalsIgnoreCase(key)) {
-					return true;
-				}
-			}
-		}
-		return false;
 	}
 
 	private static String contentEncoding(final Header[] headers) {

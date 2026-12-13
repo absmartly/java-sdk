@@ -19,6 +19,7 @@ import java.util.zip.GZIPOutputStream;
 import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.apache.hc.client5.http.async.methods.SimpleHttpRequest;
 import org.apache.hc.client5.http.async.methods.SimpleHttpResponse;
+import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
 import org.apache.hc.client5.http.impl.async.HttpAsyncClientBuilder;
 import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManager;
@@ -30,6 +31,7 @@ import org.apache.hc.core5.util.TimeValue;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -319,33 +321,19 @@ class DefaultHTTPClientTest extends TestUtils {
 		}
 	}
 
-	public static class BuilderWithContentCompression extends HttpAsyncClientBuilder {
-		int disabled;
-
-		public BuilderWithContentCompression disableContentCompression() {
-			++disabled;
-			return this;
-		}
-	}
-
-	public static class BuilderFailingContentCompression extends HttpAsyncClientBuilder {
-		public BuilderFailingContentCompression disableContentCompression() {
-			throw new UnsupportedOperationException("no");
-		}
-	}
-
 	@Test
-	void disableContentCompressionWhereTheBuilderHasIt() {
-		final BuilderWithContentCompression withIt = new BuilderWithContentCompression();
-		DefaultHTTPClient.disableContentCompression(withIt);
-		assertEquals(1, withIt.disabled);
+	void disablesHttpClientContentCompression() {
+		try (final MockedStatic<HttpAsyncClientBuilder> builderStatic = Mockito
+				.mockStatic(HttpAsyncClientBuilder.class)) {
+			//noinspection ResultOfMethodCallIgnored
+			builderStatic.when(HttpAsyncClientBuilder::create).thenReturn(asyncHTTPClientBuilder);
 
-		// httpclient5 before 5.6: nothing to turn off.
-		assertDoesNotThrow(() -> DefaultHTTPClient.disableContentCompression(HttpAsyncClientBuilder.create()));
+			DefaultHTTPClient.create(DefaultHTTPClientConfig.create());
 
-		final IllegalStateException failure = assertThrows(IllegalStateException.class,
-				() -> DefaultHTTPClient.disableContentCompression(new BuilderFailingContentCompression()));
-		assertEquals("Cannot disable httpclient5 content compression", failure.getMessage());
+			final ArgumentCaptor<RequestConfig> config = ArgumentCaptor.forClass(RequestConfig.class);
+			verify(asyncHTTPClientBuilder).setDefaultRequestConfig(config.capture());
+			assertFalse(config.getValue().isContentCompressionEnabled());
+		}
 	}
 
 	@Test

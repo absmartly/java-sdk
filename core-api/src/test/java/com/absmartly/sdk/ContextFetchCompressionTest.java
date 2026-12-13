@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
@@ -20,7 +21,8 @@ import com.absmartly.sdk.json.ContextData;
 
 /**
  * The context fetch through the real {@link DefaultHTTPClient}: the GET advertises gzip and br (org.brotli:dec is on
- * the test classpath), and a gzip, br or uncompressed body is used, on create and on refresh.
+ * the test classpath), and a gzip, br or uncompressed body is used, on create and on refresh. testHttpClientNext also
+ * runs these on httpclient5 5.6, whose own compression handling must stay off.
  */
 class ContextFetchCompressionTest extends TestUtils {
 	private HttpServer server;
@@ -45,6 +47,22 @@ class ContextFetchCompressionTest extends TestUtils {
 				os.write(body);
 			}
 		});
+		// Always answers gzip, whatever was asked: the raw-body paths must return it as received.
+		server.createContext("/raw", exchange -> {
+			final String accept = exchange.getRequestHeaders().getFirst("Accept-Encoding");
+			acceptEncodings.add(accept != null ? accept : "<none>");
+			while (exchange.getRequestBody().read() != -1) {
+				// drain the request body
+			}
+
+			final byte[] gzipped = gzip(RAW);
+			exchange.getResponseHeaders().set("Content-Type", "application/json");
+			exchange.getResponseHeaders().set("Content-Encoding", "gzip");
+			exchange.sendResponseHeaders(200, gzipped.length);
+			try (OutputStream os = exchange.getResponseBody()) {
+				os.write(gzipped);
+			}
+		});
 		server.start();
 		endpoint = "http://127.0.0.1:" + server.getAddress().getPort();
 	}
@@ -60,6 +78,31 @@ class ContextFetchCompressionTest extends TestUtils {
 			gzip.write(bytes);
 		}
 		return out.toByteArray();
+	}
+
+	private static final byte[] RAW = "{\"raw\":true}".getBytes(StandardCharsets.UTF_8);
+
+	@Test
+	void rawPathsReturnTheBodyAsReceivedAndHttpClientAddsNoAcceptEncoding() throws Exception {
+		final DefaultHTTPClient client = DefaultHTTPClient.create(DefaultHTTPClientConfig.create());
+		try {
+			final byte[] gzipped = gzip(RAW);
+			final String url = endpoint + "/raw";
+
+			assertArrayEquals(gzipped, client.get(url, null, mapOf("Accept-Encoding", "identity")).get().getContent());
+			assertEquals("identity", acceptEncodings.poll(5, TimeUnit.SECONDS));
+
+			assertArrayEquals(gzipped, client.put(url, null, null, RAW).get().getContent());
+			assertEquals("<none>", acceptEncodings.poll(5, TimeUnit.SECONDS));
+
+			assertArrayEquals(gzipped, client.post(url, null, null, RAW).get().getContent());
+			assertEquals("<none>", acceptEncodings.poll(5, TimeUnit.SECONDS));
+
+			assertArrayEquals(RAW, client.get(url, null, null).get().getContent());
+			assertEquals("gzip, br", acceptEncodings.poll(5, TimeUnit.SECONDS));
+		} finally {
+			client.close();
+		}
 	}
 
 	private ABSmartly sdk() {
@@ -117,21 +160,18 @@ class ContextFetchCompressionTest extends TestUtils {
 
 	@Test
 	void decodesBrotliOnCreateAndRefresh() throws Exception {
-		serve(getResourceBytes("context.json"), null);
+		serve(getResourceBytes("context.json.br"), "br");
 
 		final ABSmartly sdk = sdk();
 		try {
 			final Context context = sdk.createContext(ContextConfig.create().setUnit("session_id", "123"));
 			context.waitUntilReady();
+			assertFalse(context.isFailed());
+			assertArrayEquals(experimentNames("context.json"), context.getExperiments());
 
 			serve(getResourceBytes("refreshed.json.br"), "br");
 			context.refresh();
-			assertFalse(context.isFailed());
 			assertArrayEquals(experimentNames("refreshed.json"), context.getExperiments());
-
-			serve(getResourceBytes("context.json.br"), "br");
-			context.refresh();
-			assertArrayEquals(experimentNames("context.json"), context.getExperiments());
 			context.close();
 		} finally {
 			sdk.close();

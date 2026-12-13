@@ -47,12 +47,11 @@ public final class ContentEncodings {
 	ContentEncodings(final Constructor<? extends InputStream> brotliDecoder, final int maxDecodedLength) {
 		brotliDecoder_ = brotliDecoder;
 		maxDecodedLength_ = maxDecodedLength;
-		acceptEncoding_ = brotliDecoder != null ? "gzip, br" : "gzip";
 	}
 
 	/** The Accept-Encoding to request: the codings {@link #decode} can undo. */
 	public String acceptEncoding() {
-		return acceptEncoding_;
+		return brotliDecoder_ != null ? "gzip, br" : "gzip";
 	}
 
 	/**
@@ -70,10 +69,12 @@ public final class ContentEncodings {
 		try {
 			for (int i = codings.length - 1; i >= 0; --i) {
 				final String coding = codings[i].trim().toLowerCase(Locale.ROOT);
-				final InputStream encoded = new ByteArrayInputStream(decoded);
 				if (coding.length() == 0 || coding.equals("identity")) {
 					continue;
-				} else if (coding.equals("gzip") || coding.equals("x-gzip")) {
+				}
+
+				final InputStream encoded = new ByteArrayInputStream(decoded);
+				if (coding.equals("gzip") || coding.equals("x-gzip")) {
 					decoded = readFully(new GZIPInputStream(encoded), maxDecodedLength_);
 				} else if (coding.equals("br") && brotliDecoder_ != null) {
 					decoded = readFully(brotliDecoder_.newInstance(encoded), maxDecodedLength_);
@@ -89,7 +90,6 @@ public final class ContentEncodings {
 		return decoded;
 	}
 
-	// What went wrong, without the reflection wrapper of a decoder that failed to construct.
 	static String failure(final Exception e) {
 		final Throwable cause = (e instanceof InvocationTargetException && e.getCause() != null) ? e.getCause() : e;
 		return cause.toString();
@@ -114,5 +114,4 @@ public final class ContentEncodings {
 
 	private final Constructor<? extends InputStream> brotliDecoder_;
 	private final int maxDecodedLength_;
-	private final String acceptEncoding_;
 }
