@@ -38,7 +38,7 @@ If you target Android 6.0 or earlier, a few extra steps are outlined below for i
 
 ## Upgrading to 1.10.2
 
-1.10.2 is a patch release and needs no code changes. The default HTTP client now asks for a gzip-compressed context and decodes it, and decodes Brotli when you add the optional `org.brotli:dec` artifact. See [Compressed context responses](#compressed-context-responses) and the [changelog](CHANGELOG.md).
+1.10.2 is a patch release and needs no code changes. The default HTTP client now asks for a gzip-compressed context and decodes it, and decodes Brotli when you add the optional `org.brotli:dec` artifact. If your build overrides httpclient5 to 5.6 or later, its own compression handling is now off: a default `get` negotiates only the SDK's codings (gzip, and br with `org.brotli:dec`), and httpclient5's other codings, such as deflate, are no longer requested or decoded. See [Compressed context responses](#compressed-context-responses) and the [changelog](CHANGELOG.md).
 
 ## Upgrading to 1.10.1
 

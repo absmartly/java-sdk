@@ -2,14 +2,13 @@ package com.absmartly.sdk;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.zip.GZIPOutputStream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,8 +50,8 @@ class ContextFetchCompressionTest extends TestUtils {
 		server.createContext("/raw", exchange -> {
 			final String accept = exchange.getRequestHeaders().getFirst("Accept-Encoding");
 			acceptEncodings.add(accept != null ? accept : "<none>");
-			while (exchange.getRequestBody().read() != -1) {
-				// drain the request body
+			final InputStream request = exchange.getRequestBody();
+			while (request.read() != -1) {
 			}
 
 			final byte[] gzipped = gzip(RAW);
@@ -70,14 +69,6 @@ class ContextFetchCompressionTest extends TestUtils {
 	@AfterEach
 	void stopServer() {
 		server.stop(0);
-	}
-
-	private static byte[] gzip(final byte[] bytes) throws IOException {
-		final ByteArrayOutputStream out = new ByteArrayOutputStream();
-		try (GZIPOutputStream gzip = new GZIPOutputStream(out)) {
-			gzip.write(bytes);
-		}
-		return out.toByteArray();
 	}
 
 	private static final byte[] RAW = "{\"raw\":true}".getBytes(StandardCharsets.UTF_8);

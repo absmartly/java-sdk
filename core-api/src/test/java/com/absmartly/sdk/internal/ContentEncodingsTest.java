@@ -1,5 +1,6 @@
 package com.absmartly.sdk.internal;
 
+import static com.absmartly.sdk.TestUtils.gzip;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.ByteArrayOutputStream;
@@ -17,14 +18,6 @@ class ContentEncodingsTest {
 	// brotli.compress(JSON)
 	static final byte[] JSON_BR = new byte[]{(byte) 139, 8, (byte) 128, 123, 34, 101, 120, 112, 101, 114, 105, 109,
 			101, 110, 116, 115, 34, 58, 91, 93, 125, 3};
-
-	static byte[] gzip(final byte[] bytes) throws IOException {
-		final ByteArrayOutputStream out = new ByteArrayOutputStream();
-		final GZIPOutputStream gzip = new GZIPOutputStream(out);
-		gzip.write(bytes);
-		gzip.close();
-		return out.toByteArray();
-	}
 
 	final ContentEncodings withBrotli = new ContentEncodings(
 			ContentEncodings.brotliDecoder(ContentEncodings.BROTLI_INPUT_STREAM));

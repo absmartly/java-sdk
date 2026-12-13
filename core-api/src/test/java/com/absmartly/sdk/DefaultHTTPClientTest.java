@@ -4,8 +4,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -14,7 +12,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.zip.GZIPOutputStream;
 
 import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.apache.hc.client5.http.async.methods.SimpleHttpRequest;
@@ -197,14 +194,6 @@ class DefaultHTTPClientTest extends TestUtils {
 		}
 	}
 
-	static byte[] gzip(final byte[] bytes) throws IOException {
-		final ByteArrayOutputStream out = new ByteArrayOutputStream();
-		try (GZIPOutputStream gzip = new GZIPOutputStream(out)) {
-			gzip.write(bytes);
-		}
-		return out.toByteArray();
-	}
-
 	@Test
 	void getDecodesContentEncoding() throws Exception {
 		try (final MockedStatic<HttpAsyncClientBuilder> builderStatic = Mockito
@@ -306,7 +295,7 @@ class DefaultHTTPClientTest extends TestUtils {
 				final SimpleHttpResponse response = mock(SimpleHttpResponse.class);
 				when(response.getCode()).thenReturn(200);
 				when(response.getBodyBytes()).thenThrow(error);
-				// As in production, the callback runs on the I/O reactor thread, after execute has returned.
+				// Off the caller's thread, as on the I/O reactor: the catch around execute cannot see the failure.
 				final FutureCallback<SimpleHttpResponse> callback = invocation.getArgument(1);
 				final Thread reactor = new Thread(() -> callback.completed(response));
 				reactor.setUncaughtExceptionHandler((thread, e) -> {});

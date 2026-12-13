@@ -141,9 +141,10 @@ public class DefaultHTTPClient implements HTTPClient {
 						final int statusCode = result.getCode();
 						final String responseMessage = result.getReasonPhrase();
 						final ContentType contentType = result.getContentType();
+						final Header contentEncoding = result.getCondensedHeader(HttpHeaders.CONTENT_ENCODING);
 						final byte[] body = decode
 								? ContentEncodings.get().decode(result.getBodyBytes(),
-										contentEncoding(result.getHeaders(HttpHeaders.CONTENT_ENCODING)))
+										(contentEncoding != null) ? contentEncoding.getValue() : null)
 								: result.getBodyBytes();
 
 						future.complete(new DefaultResponse(statusCode, responseMessage,
@@ -169,21 +170,6 @@ public class DefaultHTTPClient implements HTTPClient {
 		}
 
 		return future;
-	}
-
-	private static String contentEncoding(final Header[] headers) {
-		if (headers == null || headers.length == 0) {
-			return null;
-		}
-
-		final StringBuilder codings = new StringBuilder();
-		for (final Header header : headers) {
-			if (codings.length() > 0) {
-				codings.append(',');
-			}
-			codings.append(header.getValue());
-		}
-		return codings.toString();
 	}
 
 	private HttpVersionPolicy translateVersionPolicy(HTTPVersionPolicy httpVersionPolicy) {
