@@ -141,11 +141,12 @@ public class DefaultHTTPClient implements HTTPClient {
 						final int statusCode = result.getCode();
 						final String responseMessage = result.getReasonPhrase();
 						final ContentType contentType = result.getContentType();
-						final Header contentEncoding = result.getCondensedHeader(HttpHeaders.CONTENT_ENCODING);
-						final byte[] body = decode
-								? ContentEncodings.get().decode(result.getBodyBytes(),
-										(contentEncoding != null) ? contentEncoding.getValue() : null)
-								: result.getBodyBytes();
+						byte[] body = result.getBodyBytes();
+						if (decode) {
+							final Header contentEncoding = result.getCondensedHeader(HttpHeaders.CONTENT_ENCODING);
+							body = ContentEncodings.get().decode(body,
+									(contentEncoding != null) ? contentEncoding.getValue() : null);
+						}
 
 						future.complete(new DefaultResponse(statusCode, responseMessage,
 								(contentType != null) ? contentType.getMimeType() : null, body));
