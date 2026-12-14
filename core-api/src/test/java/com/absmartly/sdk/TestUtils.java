@@ -7,8 +7,17 @@ import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
+import java.util.zip.GZIPOutputStream;
 
 public abstract class TestUtils {
+	public static byte[] gzip(final byte[] bytes) throws IOException {
+		final ByteArrayOutputStream out = new ByteArrayOutputStream();
+		try (GZIPOutputStream gzip = new GZIPOutputStream(out)) {
+			gzip.write(bytes);
+		}
+		return out.toByteArray();
+	}
+
 	public static byte[] getResourceBytes(String resourceName) {
 		final ClassLoader classLoader = ContextDataDeserializer.class.getClassLoader();
 		final File resource = new File(Objects.requireNonNull(classLoader.getResource(resourceName)).getFile());

@@ -18,12 +18,15 @@ import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManagerBu
 import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
 import org.apache.hc.core5.concurrent.FutureCallback;
 import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.Header;
+import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http2.HttpVersionPolicy;
 import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.ssl.SSLContexts;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
 
+import com.absmartly.sdk.internal.ContentEncodings;
 import com.absmartly.sdk.internal.Futures;
 
 public class DefaultHTTPClient implements HTTPClient {
@@ -56,7 +59,10 @@ public class DefaultHTTPClient implements HTTPClient {
 				.evictIdleConnections(TimeValue.ofMilliseconds(config.getConnectionKeepAlive()))
 				.setConnectionManager(connectionManager)
 				.setVersionPolicy(translateVersionPolicy(config.getHTTPVersionPolicy()))
+				// httpclient5 5.6 and later negotiate and decode compression themselves (br only with Brotli4j) unless
+				// this is off. Applications may resolve such a version; the SDK does its own negotiation and decoding.
 				.setDefaultRequestConfig(RequestConfig.custom()
+						.setContentCompressionEnabled(false)
 						.setConnectionKeepAlive(TimeValue.ofMilliseconds(config.getConnectionKeepAlive()))
 						.setConnectTimeout(Timeout.ofMilliseconds(config.getConnectTimeout()))
 						.setConnectionRequestTimeout(Timeout.ofMilliseconds(config.getConnectionRequestTimeout()))
@@ -103,36 +109,51 @@ public class DefaultHTTPClient implements HTTPClient {
 	@Override
 	public CompletableFuture<Response> get(@Nonnull final String url, @Nullable final Map<String, String> query,
 			@Nullable final Map<String, String> headers) {
-		return request(buildRequest(SimpleRequestBuilder.get(url), query, headers, null));
+		final SimpleHttpRequest request = buildRequest(SimpleRequestBuilder.get(url), query, headers, null);
+		final boolean decode = !request.containsHeader(HttpHeaders.ACCEPT_ENCODING);
+		if (decode) {
+			request.setHeader(HttpHeaders.ACCEPT_ENCODING, ContentEncodings.get().acceptEncoding());
+		}
+		return request(request, decode);
 	}
 
 	@Override
 	public CompletableFuture<Response> put(@Nonnull final String url, @Nullable final Map<String, String> query,
 			@Nullable final Map<String, String> headers,
 			@Nonnull byte[] body) {
-		return request(buildRequest(SimpleRequestBuilder.put(url), query, headers, body));
+		return request(buildRequest(SimpleRequestBuilder.put(url), query, headers, body), false);
 	}
 
 	@Override
 	public CompletableFuture<Response> post(@Nonnull final String url, @Nullable final Map<String, String> query,
 			@Nullable final Map<String, String> headers, @Nonnull final byte[] body) {
-		return request(buildRequest(SimpleRequestBuilder.post(url), query, headers, body));
+		return request(buildRequest(SimpleRequestBuilder.post(url), query, headers, body), false);
 	}
 
-	private CompletableFuture<Response> request(final SimpleHttpRequest request) {
+	private CompletableFuture<Response> request(final SimpleHttpRequest request, final boolean decode) {
 		final CompletableFuture<Response> future = Futures.incomplete();
 
 		try {
 			httpClient_.execute(request, new FutureCallback<SimpleHttpResponse>() {
 				@Override
 				public void completed(SimpleHttpResponse result) {
-					final int statusCode = result.getCode();
-					final String responseMessage = result.getReasonPhrase();
-					final ContentType contentType = result.getContentType();
-					final byte[] body = result.getBodyBytes();
+					try {
+						final int statusCode = result.getCode();
+						final String responseMessage = result.getReasonPhrase();
+						final ContentType contentType = result.getContentType();
+						byte[] body = result.getBodyBytes();
+						if (decode) {
+							final Header contentEncoding = result.getCondensedHeader(HttpHeaders.CONTENT_ENCODING);
+							body = ContentEncodings.get().decode(body,
+									(contentEncoding != null) ? contentEncoding.getValue() : null);
+						}
 
-					future.complete(new DefaultResponse(statusCode, responseMessage,
-							(contentType != null) ? contentType.getMimeType() : null, body));
+						future.complete(new DefaultResponse(statusCode, responseMessage,
+								(contentType != null) ? contentType.getMimeType() : null, body));
+					} catch (Throwable e) {
+						// For example an OutOfMemoryError while decoding: fail the request, never leave it pending.
+						future.completeExceptionally(e);
+					}
 				}
 
 				@Override

@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -15,6 +16,7 @@ import java.util.concurrent.TimeUnit;
 import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.apache.hc.client5.http.async.methods.SimpleHttpRequest;
 import org.apache.hc.client5.http.async.methods.SimpleHttpResponse;
+import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
 import org.apache.hc.client5.http.impl.async.HttpAsyncClientBuilder;
 import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManager;
@@ -26,6 +28,7 @@ import org.apache.hc.core5.util.TimeValue;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -167,8 +170,11 @@ class DefaultHTTPClientTest extends TestUtils {
 					"X-Application", "website",
 					"X-Environment", "dev");
 
+			final Map<String, String> sentHeaders = new HashMap<>(requestHeaders);
+			sentHeaders.put("Accept-Encoding", "gzip, br");
+
 			when(asyncHTTPClient.execute(any(), any())).thenAnswer(invocation -> {
-				assertRequestEquals("GET", null, null, requestQuery, requestHeaders, invocation.getArgument(0));
+				assertRequestEquals("GET", null, null, requestQuery, sentHeaders, invocation.getArgument(0));
 
 				final FutureCallback<SimpleHttpResponse> callback = invocation.getArgument(1);
 				callback.completed(SimpleHttpResponse.create(200, new byte[]{123, 0}, ContentType.APPLICATION_JSON));
@@ -189,6 +195,137 @@ class DefaultHTTPClientTest extends TestUtils {
 	}
 
 	@Test
+	void getDecodesContentEncoding() throws Exception {
+		try (final MockedStatic<HttpAsyncClientBuilder> builderStatic = Mockito
+				.mockStatic(HttpAsyncClientBuilder.class)) {
+			//noinspection ResultOfMethodCallIgnored
+			builderStatic.when(HttpAsyncClientBuilder::create).thenReturn(asyncHTTPClientBuilder);
+
+			final DefaultHTTPClient httpClient = DefaultHTTPClient.create(DefaultHTTPClientConfig.create());
+			final byte[] json = "{\"experiments\":[]}".getBytes(StandardCharsets.UTF_8);
+
+			when(asyncHTTPClient.execute(any(), any())).thenAnswer(invocation -> {
+				final SimpleHttpResponse response = SimpleHttpResponse.create(200, gzip(gzip(json)),
+						ContentType.APPLICATION_JSON);
+				// Two header lines are one list: undo the second gzip first.
+				response.addHeader("Content-Encoding", "gzip");
+				response.addHeader("Content-Encoding", "gzip");
+				final FutureCallback<SimpleHttpResponse> callback = invocation.getArgument(1);
+				callback.completed(response);
+				return null;
+			});
+
+			final HTTPClient.Response response = httpClient.get("https://api.absmartly.com/v1/context", null, null)
+					.get();
+			assertEquals(200, response.getStatusCode());
+			assertEquals("application/json", response.getContentType());
+			assertArrayEquals(json, response.getContent());
+		}
+	}
+
+	@Test
+	void getKeepsTheCallersAcceptEncodingAndBody() throws Exception {
+		try (final MockedStatic<HttpAsyncClientBuilder> builderStatic = Mockito
+				.mockStatic(HttpAsyncClientBuilder.class)) {
+			//noinspection ResultOfMethodCallIgnored
+			builderStatic.when(HttpAsyncClientBuilder::create).thenReturn(asyncHTTPClientBuilder);
+
+			final DefaultHTTPClient httpClient = DefaultHTTPClient.create(DefaultHTTPClientConfig.create());
+			final byte[] gzipped = gzip("{}".getBytes(StandardCharsets.UTF_8));
+			final Map<String, String> requestHeaders = mapOf("accept-encoding", "gzip");
+
+			when(asyncHTTPClient.execute(any(), any())).thenAnswer(invocation -> {
+				assertRequestEquals("GET", null, null, null, requestHeaders, invocation.getArgument(0));
+
+				final SimpleHttpResponse response = SimpleHttpResponse.create(200, gzipped,
+						ContentType.APPLICATION_JSON);
+				response.addHeader("Content-Encoding", "gzip");
+				final FutureCallback<SimpleHttpResponse> callback = invocation.getArgument(1);
+				callback.completed(response);
+				return null;
+			});
+
+			final HTTPClient.Response response = httpClient
+					.get("https://api.absmartly.com/v1/context", null, requestHeaders).get();
+			assertArrayEquals(gzipped, response.getContent());
+		}
+	}
+
+	@Test
+	void putAndPostDoNotDecode() throws Exception {
+		try (final MockedStatic<HttpAsyncClientBuilder> builderStatic = Mockito
+				.mockStatic(HttpAsyncClientBuilder.class)) {
+			//noinspection ResultOfMethodCallIgnored
+			builderStatic.when(HttpAsyncClientBuilder::create).thenReturn(asyncHTTPClientBuilder);
+
+			final DefaultHTTPClient httpClient = DefaultHTTPClient.create(DefaultHTTPClientConfig.create());
+			final byte[] gzipped = gzip("{}".getBytes(StandardCharsets.UTF_8));
+
+			when(asyncHTTPClient.execute(any(), any())).thenAnswer(invocation -> {
+				final SimpleHttpRequest request = invocation.getArgument(0);
+				assertNull(request.getFirstHeader("Accept-Encoding"));
+
+				final SimpleHttpResponse response = SimpleHttpResponse.create(200, gzipped,
+						ContentType.APPLICATION_JSON);
+				response.addHeader("Content-Encoding", "gzip");
+				final FutureCallback<SimpleHttpResponse> callback = invocation.getArgument(1);
+				callback.completed(response);
+				return null;
+			});
+
+			final byte[] body = new byte[]{1};
+			assertArrayEquals(gzipped,
+					httpClient.put("https://api.absmartly.com/v1/context", null, null, body).get().getContent());
+			assertArrayEquals(gzipped,
+					httpClient.post("https://api.absmartly.com/v1/context", null, null, body).get().getContent());
+		}
+	}
+
+	@Test
+	void getFailsWhenReadingTheResponseThrowsOnTheReactorThread() {
+		try (final MockedStatic<HttpAsyncClientBuilder> builderStatic = Mockito
+				.mockStatic(HttpAsyncClientBuilder.class)) {
+			//noinspection ResultOfMethodCallIgnored
+			builderStatic.when(HttpAsyncClientBuilder::create).thenReturn(asyncHTTPClientBuilder);
+
+			final DefaultHTTPClient httpClient = DefaultHTTPClient.create(DefaultHTTPClientConfig.create());
+			final OutOfMemoryError error = new OutOfMemoryError("decoding");
+
+			when(asyncHTTPClient.execute(any(), any())).thenAnswer(invocation -> {
+				final SimpleHttpResponse response = mock(SimpleHttpResponse.class);
+				when(response.getCode()).thenReturn(200);
+				when(response.getBodyBytes()).thenThrow(error);
+				// Off the caller's thread, as on the I/O reactor: the catch around execute cannot see the failure.
+				final FutureCallback<SimpleHttpResponse> callback = invocation.getArgument(1);
+				final Thread reactor = new Thread(() -> callback.completed(response));
+				reactor.setUncaughtExceptionHandler((thread, e) -> {});
+				reactor.start();
+				return null;
+			});
+
+			final CompletableFuture<HTTPClient.Response> responseFuture = httpClient
+					.get("https://api.absmartly.com/v1/context", null, null);
+			assertSame(error, assertThrows(ExecutionException.class,
+					() -> responseFuture.get(5, TimeUnit.SECONDS)).getCause());
+		}
+	}
+
+	@Test
+	void disablesHttpClientContentCompression() {
+		try (final MockedStatic<HttpAsyncClientBuilder> builderStatic = Mockito
+				.mockStatic(HttpAsyncClientBuilder.class)) {
+			//noinspection ResultOfMethodCallIgnored
+			builderStatic.when(HttpAsyncClientBuilder::create).thenReturn(asyncHTTPClientBuilder);
+
+			DefaultHTTPClient.create(DefaultHTTPClientConfig.create());
+
+			final ArgumentCaptor<RequestConfig> config = ArgumentCaptor.forClass(RequestConfig.class);
+			verify(asyncHTTPClientBuilder).setDefaultRequestConfig(config.capture());
+			assertFalse(config.getValue().isContentCompressionEnabled());
+		}
+	}
+
+	@Test
 	void getExceptionallyConnection() {
 		try (final MockedStatic<HttpAsyncClientBuilder> builderStatic = Mockito
 				.mockStatic(HttpAsyncClientBuilder.class)) {
@@ -199,7 +336,8 @@ class DefaultHTTPClientTest extends TestUtils {
 
 			final Exception failure = new Exception("FAILED");
 			when(asyncHTTPClient.execute(any(), any())).thenAnswer(invocation -> {
-				assertRequestEquals("GET", null, null, null, null, invocation.getArgument(0));
+				assertRequestEquals("GET", null, null, null, mapOf("Accept-Encoding", "gzip, br"),
+						invocation.getArgument(0));
 
 				final FutureCallback<SimpleHttpResponse> callback = invocation.getArgument(1);
 				callback.failed(failure);

@@ -4,7 +4,18 @@ apply plugin: "java-library"
 
 def httpClientVersion = "5.1.3"
 
+// org.brotli:dec decodes br context responses. It is optional (published as <optional>true</optional>): the SDK
+// finds it on the classpath at run time and only then asks for br; gzip needs nothing extra.
+java {
+	registerFeature("brotli") {
+		usingSourceSet(sourceSets.main)
+		capability(GROUP_ID, "${project.name}-brotli", VERSION)
+	}
+}
+
 dependencies {
+	brotliImplementation group: "org.brotli", name: "dec", version: "0.1.2"
+
 	implementation group: "org.slf4j", name: "slf4j-api", version: slf4jVersion
 
 	implementation group: "org.apache.httpcomponents.client5", name: "httpclient5", version: httpClientVersion
