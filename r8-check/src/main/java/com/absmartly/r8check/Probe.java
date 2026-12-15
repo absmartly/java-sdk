@@ -57,7 +57,6 @@ public final class Probe {
 					kotlin.collections.SetsKt.<String> emptySet())), "Kotlin emptySet default");
 			context.track("goal");
 		}
-		// org.brotli:dec is found by name and still decodes after minification.
 		final com.absmartly.sdk.internal.ContentEncodings encodings = com.absmartly.sdk.internal.ContentEncodings.get();
 		check("gzip, br".equals(encodings.acceptEncoding()), "brotli decoder found");
 		check("{\"experiments\":[]}".equals(new String(encodings.decode(JSON_BR, "br"), StandardCharsets.UTF_8)),

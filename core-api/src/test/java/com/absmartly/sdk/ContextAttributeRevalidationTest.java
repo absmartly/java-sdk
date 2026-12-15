@@ -207,7 +207,6 @@ class ContextAttributeRevalidationTest extends TestUtils {
 		matcher.reset();
 		context.setAttribute("age", 10);
 		readRepeatedly(context, 0);
-		// One read-path check finds the mismatch, the rebuild evaluates the audience once more.
 		assertEquals(2, matcher.audiences.get());
 
 		matcher.reset();

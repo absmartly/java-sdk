@@ -80,7 +80,9 @@ support window.
   other value you change in place (an array, or your own object) is picked up only by the check after the next
   `setAttribute`, as in 1.10.1: call `setAttribute` again to apply it. Assignments and exposures for attributes set
   with `setAttribute` are unchanged.
-- A switchback field of the wrong JSON shape is read as null with a warning instead of failing the context, and
+- A switchback field of the wrong JSON shape is read as null with a warning instead of failing the context (an
+  unreadable `switchbackClusterValues` allow-list instead admits no cluster, as in javascript-sdk, so it never widens
+  eligibility; `null`, absent and `[]` still admit every cluster), and
   without a switchback in the context data, reads do not consult the clock (1.10.0). The typed `variable` and
   `peekVariable` reads follow the same rule.
 - Concurrent first `treatment` or `variableValue` calls for the same experiment record one exposure (1.10.0).

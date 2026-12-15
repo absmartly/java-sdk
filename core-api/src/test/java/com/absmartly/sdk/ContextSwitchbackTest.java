@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -1235,11 +1236,15 @@ class ContextSwitchbackTest {
 		final Method get = Context.class.getDeclaredMethod("getAssignment", String.class, long.class);
 		get.setAccessible(true);
 		final Object assignment = get.invoke(context, "exp_sb", Long.MIN_VALUE);
+		final Field variant = assignment.getClass().getDeclaredField("variant");
+		variant.setAccessible(true);
+		assertEquals(EXPECTED_2_ARMS[3], variant.getInt(assignment));
 		final Method expose = Context.class.getDeclaredMethod("exposeTreatmentAssignment", String.class,
 				assignment.getClass(), long.class);
 		expose.setAccessible(true);
-		expose.invoke(context, "exp_sb", assignment, Long.MIN_VALUE);
+		final Object exposed = expose.invoke(context, "exp_sb", assignment, Long.MIN_VALUE);
 
+		assertSame(assignment, exposed);
 		assertEquals(EXPECTED_2_ARMS[3], context.peekTreatment("exp_sb"));
 		assertArrayEquals(
 				new ExposurePayload[]{exposure(1, "exp_sb", EXPECTED_2_ARMS[3], ANCHOR + 3 * HOUR, true, true)},
@@ -1398,8 +1403,28 @@ class ContextSwitchbackTest {
 		assertEquals(0, context.pendingEventCount());
 	}
 
-	// A refresh that installs the first switchback makes reads consult the clock again, and one that
-	// removes the last switchback stops it.
+	// Jervasion's probe: a refresh that serves the allow-list with an unreadable entry must keep the
+	// excluded cluster an ineligible control with no exposure, not widen it to every cluster.
+	@Test
+	void unreadableAllowListOnRefreshAdmitsNoExcludedCluster() {
+		final Experiment restricted = switchback(2, HOUR);
+		restricted.switchbackClusterValues = new String[]{"allowed-store"};
+		final Context context = createContext(dataOf(restricted));
+		clock.now = ANCHOR + 3 * HOUR;
+		assertEquals(0, context.treatment("exp_sb"));
+
+		final String refreshed = com.absmartly.sdk.internal.Json.encode(dataOf(restricted))
+				.replace("\"switchbackClusterValues\":[\"allowed-store\"]",
+						"\"switchbackClusterValues\":[\"allowed-store\",{}]");
+		assertTrue(refreshed.contains("[\"allowed-store\",{}]"));
+		when(dataProvider.getContextData()).thenReturn(CompletableFuture.completedFuture(
+				com.absmartly.sdk.internal.Json.decodeContext(refreshed.getBytes(StandardCharsets.UTF_8))));
+		context.refresh();
+
+		assertEquals(0, context.treatment("exp_sb"));
+		assertEquals(0, context.pendingEventCount());
+	}
+
 	@Test
 	void refreshTogglesTheClockReadWithTheSwitchbacks() {
 		final Experiment unit = switchback(2, "exp_unit", 2, HOUR);

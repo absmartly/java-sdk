@@ -10,6 +10,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -361,13 +362,12 @@ class JsonContextDecodingTest extends TestUtils {
 			"\"randomizationType\":{}", "\"randomizationType\":[1]",
 			"\"switchbackClusters\":\"x\"", "\"switchbackClusters\":[]", "\"switchbackClusters\":[\"a\"]",
 			"\"switchbackClusters\":{\"a\":{}}", "\"switchbackClusters\":{\"a\":[1]}",
-			"\"switchbackClusterValues\":\"x\"", "\"switchbackClusterValues\":[{}]", "\"switchbackClusterValues\":{}",
 			"\"switchbackStartAt\":\"abc\"", "\"switchbackStartAt\":1e30", "\"switchbackStartAt\":{}",
 			"\"switchbackStartAt\":true", "\"switchbackPeriodMs\":[]", "\"switchbackCarryoverDurationMs\":\"x\"",
 			"\"switchbackBurnInDurationMs\":{}", "\"switchbackBurnOutDurationMs\":99999999999999999999",
 			"\"switchbackDesignType\":{}", "\"switchbackEstimand\":[]",
 			"\"switchbackClusters\":{\"a\":\"x\",\"a\":{\"b\":1,\"b\":2}}",
-			"\"switchbackClusterValues\":[{\"a\":1,\"a\":2}]", "\"switchbackStartAt\":{\"a\":1,\"a\":2}"})
+			"\"switchbackStartAt\":{\"a\":1,\"a\":2}"})
 	void malformedSwitchbackFieldIsIgnoredLikeIn190(final String field) throws Exception {
 		final String json = "{\"experiments\":[{\"id\":1,\"name\":\"exp_bad\",\"unitType\":\"session_id\","
 				+ "\"randomizationType\":\"switchback\",\"switchbackPeriodMs\":3600000,\"switchbackEstimand\":\"ate\","
@@ -393,6 +393,46 @@ class JsonContextDecodingTest extends TestUtils {
 		}
 	}
 
+	// An unreadable allow-list must never widen eligibility: a value that is not a list, or an entry that is not a
+	// string, number or boolean, reads as a null entry that matches no cluster, as javascript-sdk reads it. The rest of
+	// the context still decodes.
+	@ParameterizedTest
+	@CsvSource(delimiter = '|', value = {
+			"\"x\"|", "{}|", "{\"a\":1,\"a\":2}|", "[{}]|", "[[\"porto\"]]|", "[null]|",
+			"[{\"a\":1,\"a\":2}]|", "[\"porto\",{}]|porto", "[{},\"porto\",3]|porto,3"})
+	void unreadableSwitchbackAllowListAdmitsNoOtherCluster(final String values, final String readable) {
+		final String json = "{\"experiments\":[{\"id\":1,\"name\":\"exp_bad\",\"randomizationType\":\"switchback\","
+				+ "\"switchbackClusterValues\":" + values + ",\"switchbackPeriodMs\":3600000},"
+				+ "{\"id\":2,\"name\":\"exp_ok\"}]}";
+		final ContextPayload data = com.absmartly.sdk.internal.Json
+				.decodeContext(json.getBytes(StandardCharsets.UTF_8));
+
+		assertEquals(2, data.experiments.length);
+		assertEquals(Long.valueOf(3600000L), data.experiments[0].switchbackPeriodMs);
+		final String[] allowList = data.experiments[0].switchbackClusterValues;
+		assertNotNull(allowList);
+		assertTrue(java.util.Arrays.asList(allowList).contains(null));
+		final java.util.List<String> kept = new ArrayList<String>();
+		for (final String value : allowList) {
+			if (value != null) {
+				kept.add(value);
+			}
+		}
+		assertEquals((readable == null) ? java.util.Collections.emptyList() : Arrays.asList(readable.split(",")), kept);
+	}
+
+	@Test
+	void switchbackAllowListNullOrEmptyStillAdmitsEveryCluster() {
+		final String json = "{\"experiments\":[{\"id\":1,\"name\":\"a\",\"switchbackClusterValues\":null},"
+				+ "{\"id\":2,\"name\":\"b\",\"switchbackClusterValues\":[]},{\"id\":3,\"name\":\"c\"}]}";
+		final ContextPayload data = com.absmartly.sdk.internal.Json
+				.decodeContext(json.getBytes(StandardCharsets.UTF_8));
+
+		assertNull(data.experiments[0].switchbackClusterValues);
+		assertArrayEquals(new String[0], data.experiments[1].switchbackClusterValues);
+		assertNull(data.experiments[2].switchbackClusterValues);
+	}
+
 	@Test
 	void switchbackFieldsKeepJacksonCoercions() {
 		final String json = "{\"experiments\":[{\"id\":1,\"name\":\"exp\",\"randomizationType\":5,"
@@ -415,7 +455,6 @@ class JsonContextDecodingTest extends TestUtils {
 		assertNull(experiment.switchbackDesignType);
 	}
 
-	// A duplicate key in a well-formed map keeps the last value, as Jackson reads any Map field.
 	@Test
 	void switchbackClustersDuplicateKeyKeepsTheLastValue() {
 		final String json = "{\"experiments\":[{\"id\":1,\"name\":\"exp\","

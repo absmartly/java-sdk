@@ -679,6 +679,72 @@ class JdkHttpTransportTest {
 		assertTrue(error.getCause() instanceof RequestTimeoutException, error.getCause().toString());
 	}
 
+	private static final byte[] JSON = "{\"experiments\":[]}".getBytes(StandardCharsets.UTF_8);
+
+	private static byte[] gzipped(final byte[] bytes) {
+		try {
+			return TestUtils.gzip(bytes);
+		} catch (IOException e) {
+			throw new java.io.UncheckedIOException(e);
+		}
+	}
+
+	private static void sendGzip(final com.sun.net.httpserver.HttpExchange exchange, final byte[] body,
+			final int codings) throws IOException {
+		for (int i = 0; i < codings; ++i) {
+			exchange.getResponseHeaders().add("Content-Encoding", "gzip");
+		}
+		exchange.sendResponseHeaders(200, body.length);
+		try (OutputStream out = exchange.getResponseBody()) {
+			out.write(body);
+		}
+	}
+
+	private byte[] get(final JdkHttpTransport transport, final String path) {
+		return transport.send(new Transport.Request("GET", base.resolve(path), Map.of(), null)).join().body();
+	}
+
+	@Test
+	void decodesTheResponseOfARetriedGet() {
+		final AtomicInteger attempts = new AtomicInteger();
+		server.createContext("/retry-gzip", exchange -> {
+			if (attempts.incrementAndGet() == 1) {
+				exchange.sendResponseHeaders(503, -1);
+				exchange.close();
+				return;
+			}
+			sendGzip(exchange, gzipped(JSON), 1);
+		});
+		final JdkHttpTransport transport = JdkHttpTransport.builder().retryInterval(Duration.ofMillis(10)).build();
+
+		assertArrayEquals(JSON, get(transport, "/retry-gzip"));
+		assertEquals(2, attempts.get());
+	}
+
+	@Test
+	void decodesTheResponseOfARedirectedGet() {
+		final AtomicReference<String> accept = new AtomicReference<String>();
+		server.createContext("/moved-gzip", exchange -> {
+			exchange.getResponseHeaders().add("Location", "/moved-gzip-target");
+			exchange.sendResponseHeaders(307, -1);
+			exchange.close();
+		});
+		server.createContext("/moved-gzip-target", exchange -> {
+			accept.set(exchange.getRequestHeaders().getFirst("Accept-Encoding"));
+			sendGzip(exchange, gzipped(JSON), 1);
+		});
+
+		assertArrayEquals(JSON, get(JdkHttpTransport.create(), "/moved-gzip"));
+		assertEquals("gzip, br", accept.get());
+	}
+
+	@Test
+	void decodesEveryContentEncodingLine() {
+		server.createContext("/double-gzip", exchange -> sendGzip(exchange, gzipped(gzipped(JSON)), 2));
+
+		assertArrayEquals(JSON, get(JdkHttpTransport.create(), "/double-gzip"));
+	}
+
 	@Test
 	void sameOriginComparesSchemeHostAndPort() {
 		assertTrue(JdkHttpTransport.sameOrigin(URI.create("https://a.io/v1"), URI.create("https://A.io:443/x")));

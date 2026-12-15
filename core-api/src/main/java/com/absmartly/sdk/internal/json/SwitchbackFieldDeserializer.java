@@ -1,13 +1,16 @@
 package com.absmartly.sdk.internal.json;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonDeserializer;
@@ -16,7 +19,8 @@ import com.fasterxml.jackson.databind.util.TokenBuffer;
 /**
  * Reads one switchback field of {@link Experiment}. A value of the wrong shape is not an error for the whole context:
  * the field is set to null with a warning, so 1.9.0 and earlier, which ignored these fields, and this release decode
- * the same payloads. Values of the right shape are read as Jackson reads them by default.
+ * the same payloads. The allow-list is the exception: an unreadable one admits no cluster (see
+ * {@link ForStringArray}). Values of the right shape are read as Jackson reads them by default.
  * <p>
  * Public so that the README's ProGuard rule keeps it; uses only Jackson 2.12 API, as the 1.9.0 decoder did.
  */
@@ -66,11 +70,50 @@ public abstract class SwitchbackFieldDeserializer<T> extends JsonDeserializer<T>
 		}
 	}
 
+	/**
+	 * The switchback allow-list, read as javascript-sdk reads it: an unreadable value must never widen eligibility.
+	 * A string, number or boolean entry is kept as its text. Any other entry is kept as a null entry, which matches no
+	 * cluster but still counts, so a list of only unreadable entries admits none. A value that is not a list admits
+	 * none. Only a JSON null (or an absent field) and an empty list admit every cluster.
+	 */
 	public static final class ForStringArray extends SwitchbackFieldDeserializer<String[]> {
 		@Override
 		JavaType type(final DeserializationContext ctxt) {
 			return ctxt.constructType(String[].class);
 		}
+
+		@Override
+		public String[] deserialize(final JsonParser p, final DeserializationContext ctxt) throws IOException {
+			final String field = p.getCurrentName();
+			final Object current = p.getParsingContext().getCurrentValue();
+			if (p.getCurrentToken() != JsonToken.START_ARRAY) {
+				p.skipChildren();
+				warnUnreadable(field, current, "not a list; no cluster is admitted");
+				return new String[]{null};
+			}
+
+			final List<String> values = new ArrayList<String>();
+			boolean unreadable = false;
+			for (JsonToken token = p.nextToken(); token != JsonToken.END_ARRAY; token = p.nextToken()) {
+				if (token.isScalarValue() && (token != JsonToken.VALUE_NULL)
+						&& (token != JsonToken.VALUE_EMBEDDED_OBJECT)) {
+					values.add(p.getText());
+				} else {
+					p.skipChildren();
+					values.add(null);
+					unreadable = true;
+				}
+			}
+			if (unreadable) {
+				warnUnreadable(field, current, "an entry that is not a string, number or boolean admits no cluster");
+			}
+			return values.toArray(new String[0]);
+		}
+	}
+
+	private static void warnUnreadable(final String field, final Object current, final String reason) {
+		final String name = (current instanceof Experiment) ? ((Experiment) current).name : null;
+		log.warn("Unreadable {} for experiment {}: {}", field, name != null ? "'" + name + "'" : "(unknown)", reason);
 	}
 
 	public static final class ForStringMap extends SwitchbackFieldDeserializer<LinkedHashMap<String, String>> {

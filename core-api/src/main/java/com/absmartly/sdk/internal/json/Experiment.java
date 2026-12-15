@@ -57,7 +57,7 @@ public class Experiment {
 	public Map<String, String> switchbackClusters;
 	// Allow-list of cluster key values; null or empty admits every value. The Collector serves an
 	// experiment that has no allow-list rows with this field absent, and builds its filter set only
-	// when the list is non-empty.
+	// when the list is non-empty. An unreadable entry is a null entry, which admits nothing.
 	@JsonDeserialize(using = SwitchbackFieldDeserializer.ForStringArray.class)
 	public String[] switchbackClusterValues;
 	@JsonDeserialize(using = SwitchbackFieldDeserializer.ForLong.class)

@@ -1763,7 +1763,6 @@ public final class Context implements AutoCloseable {
 		Map<String, Object> variables = Collections.emptyMap();
 		Map<String, Object> exactNumbers = Collections.emptyMap();
 		int attrsSeq;
-		// The last successful rule and audience check (see attributesMatch); null until one ran.
 		volatile AttributesCheck attributesChecked;
 
 		// Switchback grid this assignment was resolved under; compared by switchbackConfigMatches.
