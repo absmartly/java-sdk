@@ -76,12 +76,7 @@ public abstract class SwitchbackFieldDeserializer<T> extends JsonDeserializer<T>
 	 * cluster but still counts, so a list of only unreadable entries admits none. A value that is not a list admits
 	 * none. Only a JSON null (or an absent field) and an empty list admit every cluster.
 	 */
-	public static final class ForStringArray extends SwitchbackFieldDeserializer<String[]> {
-		@Override
-		JavaType type(final DeserializationContext ctxt) {
-			return ctxt.constructType(String[].class);
-		}
-
+	public static final class ForStringArray extends JsonDeserializer<String[]> {
 		@Override
 		public String[] deserialize(final JsonParser p, final DeserializationContext ctxt) throws IOException {
 			final String field = p.getCurrentName();

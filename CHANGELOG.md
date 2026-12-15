@@ -81,8 +81,10 @@ support window.
   `setAttribute`, as in 1.10.1: call `setAttribute` again to apply it. Assignments and exposures for attributes set
   with `setAttribute` are unchanged.
 - A switchback field of the wrong JSON shape is read as null with a warning instead of failing the context (an
-  unreadable `switchbackClusterValues` allow-list instead admits no cluster, as in javascript-sdk, so it never widens
-  eligibility; `null`, absent and `[]` still admit every cluster), and
+  unreadable `switchbackClusterValues` allow-list never widens eligibility: a value that is not a list admits no
+  cluster, an entry that is not a string, number or boolean matches no cluster while the valid entries of the same
+  list still match, and `null`, absent and `[]` still admit every cluster, as in javascript-sdk; a number entry is
+  compared as written in the JSON, so `1e0` matches the cluster `1e0`, not `1`), and
   without a switchback in the context data, reads do not consult the clock (1.10.0). The typed `variable` and
   `peekVariable` reads follow the same rule.
 - Concurrent first `treatment` or `variableValue` calls for the same experiment record one exposure (1.10.0).

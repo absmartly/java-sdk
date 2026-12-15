@@ -355,8 +355,6 @@ class JsonContextDecodingTest extends TestUtils {
 		assertTrue(copy.toString().contains("assignmentRules='{\"rules\""));
 	}
 
-	// 1.9.0 ignored the switchback fields, so a value of the wrong shape must not fail the context:
-	// only that field reads as null, and the experiment and its neighbours still decode.
 	@ParameterizedTest
 	@ValueSource(strings = {
 			"\"randomizationType\":{}", "\"randomizationType\":[1]",
@@ -393,14 +391,12 @@ class JsonContextDecodingTest extends TestUtils {
 		}
 	}
 
-	// An unreadable allow-list must never widen eligibility: a value that is not a list, or an entry that is not a
-	// string, number or boolean, reads as a null entry that matches no cluster, as javascript-sdk reads it. The rest of
-	// the context still decodes.
+	// Decoding only: ContextSwitchbackTest and SwitchbackServerParityTest pin which clusters these lists serve.
 	@ParameterizedTest
 	@CsvSource(delimiter = '|', value = {
 			"\"x\"|", "{}|", "{\"a\":1,\"a\":2}|", "[{}]|", "[[\"porto\"]]|", "[null]|",
 			"[{\"a\":1,\"a\":2}]|", "[\"porto\",{}]|porto", "[{},\"porto\",3]|porto,3"})
-	void unreadableSwitchbackAllowListAdmitsNoOtherCluster(final String values, final String readable) {
+	void unreadableSwitchbackAllowListEntriesDecodeAsNull(final String values, final String readable) {
 		final String json = "{\"experiments\":[{\"id\":1,\"name\":\"exp_bad\",\"randomizationType\":\"switchback\","
 				+ "\"switchbackClusterValues\":" + values + ",\"switchbackPeriodMs\":3600000},"
 				+ "{\"id\":2,\"name\":\"exp_ok\"}]}";
@@ -422,7 +418,7 @@ class JsonContextDecodingTest extends TestUtils {
 	}
 
 	@Test
-	void switchbackAllowListNullOrEmptyStillAdmitsEveryCluster() {
+	void switchbackAllowListNullAbsentOrEmptyDecodeUnchanged() {
 		final String json = "{\"experiments\":[{\"id\":1,\"name\":\"a\",\"switchbackClusterValues\":null},"
 				+ "{\"id\":2,\"name\":\"b\",\"switchbackClusterValues\":[]},{\"id\":3,\"name\":\"c\"}]}";
 		final ContextPayload data = com.absmartly.sdk.internal.Json

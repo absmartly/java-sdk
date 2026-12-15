@@ -1403,8 +1403,6 @@ class ContextSwitchbackTest {
 		assertEquals(0, context.pendingEventCount());
 	}
 
-	// Jervasion's probe: a refresh that serves the allow-list with an unreadable entry must keep the
-	// excluded cluster an ineligible control with no exposure, not widen it to every cluster.
 	@Test
 	void unreadableAllowListOnRefreshAdmitsNoExcludedCluster() {
 		final Experiment restricted = switchback(2, HOUR);
