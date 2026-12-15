@@ -55,8 +55,8 @@ public abstract class SwitchbackFieldDeserializer<T> extends JsonDeserializer<T>
 	// so the owner is its parent's current value.
 	static Object owner(final JsonParser p) {
 		final JsonStreamContext context = p.getParsingContext();
-		final boolean container = (p.getCurrentToken() == JsonToken.START_OBJECT)
-				|| (p.getCurrentToken() == JsonToken.START_ARRAY);
+		final JsonToken token = p.getCurrentToken();
+		final boolean container = (token != null) && token.isStructStart();
 		final JsonStreamContext owner = (container && (context.getParent() != null))
 				? context.getParent()
 				: context;
