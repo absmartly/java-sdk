@@ -83,8 +83,9 @@ support window.
 - A switchback field of the wrong JSON shape is read as null with a warning instead of failing the context (an
   unreadable `switchbackClusterValues` allow-list never widens eligibility: a value that is not a list admits no
   cluster, an entry that is not a string, number or boolean matches no cluster while the valid entries of the same
-  list still match, and `null`, absent and `[]` still admit every cluster, as in javascript-sdk; a number entry is
-  compared as written in the JSON, so `1e0` matches the cluster `1e0`, not `1`), and
+  list still match, and `null`, absent and `[]` still admit every cluster, as in javascript-sdk. A number entry is
+  compared as written in the JSON, so `1e0` matches the cluster `1e0`, not `1`, unlike javascript-sdk, which compares
+  `String(number)`; the Collector serves strings), and
   without a switchback in the context data, reads do not consult the clock (1.10.0). The typed `variable` and
   `peekVariable` reads follow the same rule.
 - Concurrent first `treatment` or `variableValue` calls for the same experiment record one exposure (1.10.0).
