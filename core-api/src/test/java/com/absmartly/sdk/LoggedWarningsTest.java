@@ -21,7 +21,6 @@ import com.absmartly.sdk.internal.Json;
 class LoggedWarningsTest {
 	public static void main(final String[] args) {
 		VariableConverter.convert("wild", Json.UNDECODABLE, Integer.class, -1);
-		// Each switchback field warning names the experiment, whether the bad value is a scalar or a container.
 		Json.decodeContext(("{\"experiments\":[{\"id\":1,\"name\":\"exp_named\",\"switchbackStartAt\":\"x\","
 				+ "\"switchbackPeriodMs\":{},\"switchbackClusters\":[1],\"switchbackClusterValues\":{},"
 				+ "\"switchbackEstimand\":[]},"
@@ -52,12 +51,15 @@ class LoggedWarningsTest {
 			assertTrue(output.contains(
 					"WARN com.absmartly.sdk.VariableConverter - ABsmartly variable 'wild' cannot be read exactly"),
 					output);
+			final String switchback = "WARN com.absmartly.sdk.internal.json.SwitchbackFieldDeserializer - ";
 			for (final String field : new String[]{"switchbackStartAt", "switchbackPeriodMs", "switchbackClusters",
 					"switchbackEstimand"}) {
-				assertTrue(output.contains("Ignoring " + field + " for experiment 'exp_named'"), output);
+				assertTrue(output.contains(switchback + "Ignoring " + field + " for experiment 'exp_named'"), output);
 			}
-			assertTrue(output.contains("Unreadable switchbackClusterValues for experiment 'exp_named'"), output);
-			assertTrue(output.contains("Unreadable switchbackClusterValues for experiment 'exp_list'"), output);
+			assertTrue(output.contains(switchback + "Unreadable switchbackClusterValues for experiment 'exp_named'"),
+					output);
+			assertTrue(output.contains(switchback + "Unreadable switchbackClusterValues for experiment 'exp_list'"),
+					output);
 			assertFalse(output.contains("(unknown)"), output);
 		} finally {
 			process.destroyForcibly();
