@@ -391,7 +391,6 @@ class JsonContextDecodingTest extends TestUtils {
 		}
 	}
 
-	// Decoding only: ContextSwitchbackTest and SwitchbackServerParityTest pin which clusters these lists serve.
 	@ParameterizedTest
 	@CsvSource(delimiter = '|', value = {
 			"\"x\"|", "{}|", "{\"a\":1,\"a\":2}|", "[{}]|", "[[\"porto\"]]|", "[null]|",
