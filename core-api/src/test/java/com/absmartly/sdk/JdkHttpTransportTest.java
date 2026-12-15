@@ -644,7 +644,7 @@ class JdkHttpTransportTest {
 						.ofByteArray("{\"goal\":1}".getBytes(StandardCharsets.UTF_8)))
 				.build();
 		final CompletionException error = assertThrows(CompletionException.class,
-				() -> transport.attempt(hop, 1, 1, System.nanoTime() - 1).orTimeout(5, TimeUnit.SECONDS).join());
+				() -> transport.attempt(hop, 1, 1, System.nanoTime() - 1, false).orTimeout(5, TimeUnit.SECONDS).join());
 		assertTrue(error.getCause() instanceof RequestTimeoutException, error.getCause().toString());
 		assertEquals(0, transport.exchangesStarted_.get(), "the hop was never handed to the HTTP client");
 		Thread.sleep(200);

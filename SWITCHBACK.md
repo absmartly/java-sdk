@@ -10,9 +10,8 @@ Collector. There are no hashed buckets.
 
 ## Minimum SDK version
 
-Switchback serving is supported in every 2.x release. No 1.x release has it yet: 1.9.0 shipped without it, and
-whether the 1.x line gets it depends on where `release/1.x` is cut (an owner decision: from `v1.9.0`, or from the
-last 1.x commit on `main`, which has it).
+Switchback serving is supported from **1.10.0** of `core-api` and `core-api-java6`, and in every 2.x release.
+Every release up to and including 1.9.0 lacks it.
 
 ## What the SDK does
 

@@ -50,6 +50,9 @@ dependencies {
 	testImplementation group: "org.jspecify", name: "jspecify", version: jspecifyVersion
 	// Kotlin's empty collections as typed-variable defaults: kotlin-sdk passes them straight through.
 	testImplementation group: "org.jetbrains.kotlin", name: "kotlin-stdlib", version: "1.9.24"
+	// Optional br decoder (see ContentEncodings): looked up by name at run time, so it is neither compiled against nor
+	// shaded, and the POM lists it as optional (see build.gradle).
+	testRuntimeOnly group: "org.brotli", name: "dec", version: brotliVersion
 	testImplementation group: "org.junit.jupiter", name: "junit-jupiter-api", version: junitVersion
 	testImplementation group: "org.junit.jupiter", name: "junit-jupiter-params", version: junitVersion
 	testRuntimeOnly group: "org.junit.jupiter", name: "junit-jupiter-engine", version: junitVersion

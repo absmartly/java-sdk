@@ -23,6 +23,9 @@ dependencies {
 	probeRuntime group: "org.slf4j", name: "slf4j-api", version: slf4jVersion
 	probeRuntime group: "org.jspecify", name: "jspecify", version: jspecifyVersion
 	probeRuntime group: "org.jetbrains.kotlin", name: "kotlin-stdlib", version: kotlinVersion
+	// The optional br decoder, which core-api looks up by name: the shipped rules must keep it.
+	implementation group: "org.brotli", name: "dec", version: brotliVersion
+	probeRuntime group: "org.brotli", name: "dec", version: brotliVersion
 }
 
 def minified = layout.buildDirectory.file("r8/probe-minified.jar")

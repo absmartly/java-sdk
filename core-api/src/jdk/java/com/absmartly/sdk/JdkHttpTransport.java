@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 
 import com.absmartly.sdk.internal.AsyncExecutor;
+import com.absmartly.sdk.internal.ContentEncodings;
 
 /**
  * The default {@link Transport}, over {@code java.net.http.HttpClient} (Java 11+). Not available on Android, which has
@@ -31,6 +32,13 @@ import com.absmartly.sdk.internal.AsyncExecutor;
  * to the same scheme, host and port (up to 5), so the API key header never reaches another origin; a redirect
  * elsewhere is returned as the 3xx response. The JDK client itself also retries an idempotent GET once when its
  * connection is reset, so a GET can be sent up to twice per attempt.
+ *
+ * <p>
+ * A GET that does not carry its own {@code Accept-Encoding} (the context fetch) asks for {@code gzip}, and also
+ * {@code br} when the optional {@code org.brotli:dec} artifact is on the classpath, and its response is decoded as its
+ * {@code Content-Encoding} says. A body this transport cannot decode, that fails to decode or that would decode to more
+ * than 64 MB is returned as received, with a warning in the log. A GET with your own {@code Accept-Encoding}, and
+ * every PUT, is sent and returned unchanged.
  *
  * <p>
  * Plain {@code http://} endpoints use HTTP/1.1 (no h2c upgrade), as in 1.x; https negotiates HTTP/2 unless
@@ -74,16 +82,21 @@ public final class JdkHttpTransport implements Transport {
 		if (closed_) {
 			return CompletableFuture.failedFuture(new IllegalStateException("JdkHttpTransport is closed"));
 		}
-		return attempt(build(request), 1);
+		final boolean decode = "GET".equalsIgnoreCase(request.method())
+				&& request.headers().keySet().stream().noneMatch(name -> "Accept-Encoding".equalsIgnoreCase(name));
+		return attempt(build(request, decode), 1, decode);
 	}
 
-	private HttpRequest build(final Request request) {
+	private HttpRequest build(final Request request, final boolean negotiateEncoding) {
 		final byte[] body = request.body();
 		final HttpRequest.Builder http = HttpRequest.newBuilder(request.uri())
 				.method(request.method(), (body != null) ? HttpRequest.BodyPublishers.ofByteArray(body)
 						: HttpRequest.BodyPublishers.noBody());
 		for (final Map.Entry<String, String> header : request.headers().entrySet()) {
 			http.header(header.getKey(), header.getValue());
+		}
+		if (negotiateEncoding) {
+			http.header("Accept-Encoding", ContentEncodings.get().acceptEncoding());
 		}
 		if ((body != null)
 				&& request.headers().keySet().stream().noneMatch(name -> "Content-Type".equalsIgnoreCase(name))) {
@@ -102,9 +115,9 @@ public final class JdkHttpTransport implements Transport {
 
 	// Each attempt (a first try or a retry) gets the full requestTimeout; the redirect hops within it share that one
 	// deadline, so a chain of redirects cannot stretch an attempt past the timeout.
-	private CompletableFuture<Response> attempt(final HttpRequest request, final int execCount) {
+	private CompletableFuture<Response> attempt(final HttpRequest request, final int execCount, final boolean decode) {
 		final long deadline = (requestTimeout_ != null) ? (System.nanoTime() + requestTimeout_.toNanos()) : 0;
-		return attempt(request, execCount, 0, deadline);
+		return attempt(request, execCount, 0, deadline, decode);
 	}
 
 	// Redirects are followed here, not by the JDK client: it would send every request header, the API key included,
@@ -114,7 +127,7 @@ public final class JdkHttpTransport implements Transport {
 	// publish (a PUT) is never silently dropped.
 	private CompletableFuture<Response> followRedirect(final HttpRequest request, final int status,
 			final java.net.URI target, final int execCount, final int redirects, final long deadline,
-			final CompletableFuture<Void> drained) {
+			final CompletableFuture<Void> drained, final boolean decode) {
 		final boolean keepMethod = (status == 307) || (status == 308)
 				|| (((status == 301) || (status == 302)) && !"POST".equalsIgnoreCase(request.method()));
 		final HttpRequest.Builder next = HttpRequest.newBuilder(target);
@@ -140,7 +153,7 @@ public final class JdkHttpTransport implements Transport {
 		return onCallbackExecutor(drained.copy().completeOnTimeout(null, waitNanos, TimeUnit.NANOSECONDS), hop)
 				.thenCompose(ignored -> {
 					hopObserver.onHop();
-					return attempt(hop, execCount, redirects + 1, deadline);
+					return attempt(hop, execCount, redirects + 1, deadline, decode);
 				});
 	}
 
@@ -274,7 +287,7 @@ public final class JdkHttpTransport implements Transport {
 
 	// Package-private for tests.
 	CompletableFuture<Response> attempt(final HttpRequest request, final int execCount, final int redirects,
-			final long deadline) {
+			final long deadline, final boolean decode) {
 		// A redirect hop (or an attempt) whose shared deadline has already passed is not started: sending it could
 		// deliver a publish the caller is told timed out, and that is then queued to be sent again.
 		if ((requestTimeout_ != null) && (deadline - System.nanoTime() <= 0)) {
@@ -296,15 +309,15 @@ public final class JdkHttpTransport implements Transport {
 				.handle((response, error) -> {
 					if (error == null) {
 						if (isRetryableStatus(response.statusCode()) && (execCount <= maxRetries_)) {
-							return retry(request, execCount);
+							return retry(request, execCount, decode);
 						}
 						final java.net.@Nullable URI target = redirectTo.get();
 						if (target != null) {
 							return followRedirect(request, response.statusCode(), target, execCount, redirects,
-									deadline, redirectDrained);
+									deadline, redirectDrained, decode);
 						}
-						return CompletableFuture.completedFuture(
-								new Response(response.statusCode(), "", response.body()));
+						return CompletableFuture.completedFuture(new Response(response.statusCode(), "",
+								decode ? decode(response) : response.body()));
 					}
 					final Throwable cause = unwrap(error);
 					if (cause instanceof java.util.concurrent.TimeoutException) {
@@ -314,7 +327,7 @@ public final class JdkHttpTransport implements Transport {
 						return timedOut(request, " timed out", cause);
 					}
 					if (isRetryableFailure(cause) && (execCount <= maxRetries_)) {
-						return retry(request, execCount);
+						return retry(request, execCount, decode);
 					}
 					if (cause instanceof HttpTimeoutException) {
 						return timedOut(request,
@@ -368,11 +381,17 @@ public final class JdkHttpTransport implements Transport {
 
 	// The back-off runs on the JDK's shared delay thread, which then hands the retry to the callback executor; a
 	// rejection there fails the request rather than being lost on the delay thread.
-	private CompletableFuture<Response> retry(final HttpRequest request, final int execCount) {
+	private CompletableFuture<Response> retry(final HttpRequest request, final int execCount, final boolean decode) {
 		final CompletableFuture<Void> due = new CompletableFuture<Void>();
 		CompletableFuture.delayedExecutor(retryDelayMillis(execCount), TimeUnit.MILLISECONDS, Runnable::run)
 				.execute(() -> dispatch(() -> due.complete(null), due, request));
-		return due.thenCompose(ignored -> attempt(request, execCount + 1));
+		return due.thenCompose(ignored -> attempt(request, execCount + 1, decode));
+	}
+
+	// Several Content-Encoding lines form one list, in the order they were applied.
+	private static byte @Nullable [] decode(final HttpResponse<byte[]> response) {
+		final java.util.List<String> codings = response.headers().allValues("Content-Encoding");
+		return ContentEncodings.get().decode(response.body(), codings.isEmpty() ? null : String.join(",", codings));
 	}
 
 	// The delay before retry number execCount: 5 ms plus a share of retryInterval that doubles on every retry.

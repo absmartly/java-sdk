@@ -33,6 +33,10 @@ public final class Probe {
 			+ "\\\"banner\\\":{\\\"color\\\":\\\"red\\\",\\\"size\\\":2,"
 			+ "\\\"slots\\\":[{\\\"name\\\":\\\"top\\\"}]}}\"}]}]}";
 
+	// brotli.compress("{\"experiments\":[]}")
+	private static final byte[] JSON_BR = new byte[]{(byte) 139, 8, (byte) 128, 123, 34, 101, 120, 112, 101, 114, 105,
+			109, 101, 110, 116, 115, 34, 58, 91, 93, 125, 3};
+
 	public static void main(final String[] args) {
 		final Transport transport = request -> CompletableFuture.completedFuture(new Transport.Response(200, "OK",
 				"GET".equals(request.method()) ? JSON.getBytes(StandardCharsets.UTF_8) : new byte[0]));
@@ -53,6 +57,11 @@ public final class Probe {
 					kotlin.collections.SetsKt.<String> emptySet())), "Kotlin emptySet default");
 			context.track("goal");
 		}
+		// org.brotli:dec is found by name and still decodes after minification.
+		final com.absmartly.sdk.internal.ContentEncodings encodings = com.absmartly.sdk.internal.ContentEncodings.get();
+		check("gzip, br".equals(encodings.acceptEncoding()), "brotli decoder found");
+		check("{\"experiments\":[]}".equals(new String(encodings.decode(JSON_BR, "br"), StandardCharsets.UTF_8)),
+				"brotli decoding");
 		// A minified JVM app with no Transport of its own: the default transport is found by name.
 		ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k").application("a").environment("e")
 				.build().close();

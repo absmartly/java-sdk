@@ -21,3 +21,6 @@
 	public static com.absmartly.sdk.JdkHttpTransport create();
 }
 -dontwarn java.net.http.**
+
+# The optional br decoder (org.brotli:dec) is looked up by name; keep its constructor when the app includes it.
+-keep class org.brotli.dec.BrotliInputStream { <init>(java.io.InputStream); }

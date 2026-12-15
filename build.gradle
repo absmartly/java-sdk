@@ -22,6 +22,9 @@ ext {
 	// Shaded and relocated into core-api. Kept on 2.13 because Jackson 2.14+ needs Android API 26.
 	jacksonVersion = "2.13.5"
 
+	// org.brotli:dec, the optional br decoder for the context fetch.
+	brotliVersion = "0.1.2"
+
 	junitVersion = "5.10.2"
 	mockitoVersion = "5.11.0"
 	byteBuddyVersion = "1.17.7"
@@ -104,9 +107,17 @@ configure(subprojects.findAll {
 
 						// Callers compile against the JSpecify annotations (Kotlin reads them for nullability) and SLF4J.
 						withXml {
-							asNode().dependencies.dependency.each { dep ->
+							def dependencies = asNode().dependencies[0]
+							dependencies.dependency.each { dep ->
 								dep.scope*.value = "compile"
 							}
+							// The br decoder is optional: never installed unless the app adds it, used when it is there.
+							def brotli = dependencies.appendNode("dependency")
+							brotli.appendNode("groupId", "org.brotli")
+							brotli.appendNode("artifactId", "dec")
+							brotli.appendNode("version", brotliVersion)
+							brotli.appendNode("scope", "runtime")
+							brotli.appendNode("optional", "true")
 						}
 
 						scm {

@@ -57,6 +57,9 @@ public final class Context implements AutoCloseable {
 	private static final String RANDOMIZATION_SWITCHBACK = "switchback";
 	private static final char SWITCHBACK_KEY_SEPARATOR = '\u001f';
 	private static final long NO_SWITCHBACK_PERIOD = Long.MIN_VALUE;
+	// Passed for `now` when the installed data has no switchback: only switchbacks read the clock to
+	// resolve, so the ordinary read path skips the clock.
+	private static final long CLOCK_NOT_READ = Long.MIN_VALUE;
 	private static final int SWITCHBACK_RETAINED_PERIODS = 2;
 	// The Collector's switchback anchor bounds (Registry): an anchor must be hour aligned and in
 	// [0, 10000-01-01T00:00:00Z).
@@ -645,7 +648,7 @@ public final class Context implements AutoCloseable {
 	public int treatment(final String experimentName) {
 		checkReady(true);
 
-		final long now = clock_.millis();
+		final long now = resolutionTime();
 		return exposeTreatmentAssignment(experimentName, getAssignment(experimentName, now), now).variant;
 	}
 
@@ -677,7 +680,8 @@ public final class Context implements AutoCloseable {
 			RuntimeException failure = null;
 			try {
 				if (!assignment.suppressed && !assignment.switchbackSilent) {
-					enqueueExposure(assignment, assignment.switchback ? resolvedAt : clock_.millis());
+					enqueueExposure(assignment,
+							(assignment.switchback && (resolvedAt != CLOCK_NOT_READ)) ? resolvedAt : clock_.millis());
 				}
 			} catch (final RuntimeException e) {
 				failure = e;
@@ -782,7 +786,7 @@ public final class Context implements AutoCloseable {
 	public int peekTreatment(final String experimentName) {
 		checkReady(true);
 
-		return getAssignment(experimentName, clock_.millis()).variant;
+		return getAssignment(experimentName, resolutionTime()).variant;
 	}
 
 	/** Every variable key, with the experiments that define it. */
@@ -816,7 +820,7 @@ public final class Context implements AutoCloseable {
 	public @Nullable Object variableValue(final String key, final @Nullable Object defaultValue) {
 		checkReady(true);
 
-		final long now = clock_.millis();
+		final long now = resolutionTime();
 		final Assignment assignment = exposeVariableAssignment(key, getVariableAssignment(key, false, now), now);
 		if (assignment != null) {
 			if (assignment.variables != null) {
@@ -838,11 +842,20 @@ public final class Context implements AutoCloseable {
 	}
 
 	// Each retry after a concurrent retirement resolves at a fresh clock reading and exposes at it.
+	// A switchback resolved without a caller reading (a refresh installed it after the clock was
+	// skipped) is re-resolved at one reading first, so its variant and exposedAt share a period.
 	private Assignment settleExposure(final Assignment assignment, final long resolvedAt,
 			final Function<Long, Assignment> resolver) {
 		Assignment current = assignment;
 		long now = resolvedAt;
 		for (int attempt = 0; current != null; ++attempt) {
+			if ((now == CLOCK_NOT_READ) && current.switchback) {
+				now = clock_.millis();
+				current = resolver.apply(now);
+				if (current == null) {
+					return null;
+				}
+			}
 			if (triggerExposure(current, now) != ASSIGNMENT_RETIRED) {
 				return current;
 			}
@@ -850,7 +863,7 @@ public final class Context implements AutoCloseable {
 				// Exhaustion returns the attempted assignment that lost to a concurrent retirement.
 				return current;
 			}
-			now = clock_.millis();
+			now = resolutionTime();
 			current = resolver.apply(now);
 		}
 		return current;
@@ -860,7 +873,7 @@ public final class Context implements AutoCloseable {
 	public @Nullable Object peekVariableValue(final String key, final @Nullable Object defaultValue) {
 		checkReady(true);
 
-		final Assignment assignment = getVariableAssignment(key, true, clock_.millis());
+		final Assignment assignment = getVariableAssignment(key, true, resolutionTime());
 		if (assignment != null) {
 			if (assignment.variables != null) {
 				if (assignment.variables.containsKey(key)) {
@@ -898,7 +911,7 @@ public final class Context implements AutoCloseable {
 	public <T> @Nullable T variable(final String key, final Class<T> type, final @Nullable T defaultValue) {
 		checkReady(true);
 
-		final long now = clock_.millis();
+		final long now = resolutionTime();
 		final Assignment assignment = exposeVariableAssignment(key, getVariableAssignment(key, false, now), now);
 		return VariableConverter.convert(key, exactVariable(assignment, key, type), type, defaultValue);
 	}
@@ -914,7 +927,7 @@ public final class Context implements AutoCloseable {
 		checkReady(true);
 
 		return VariableConverter.convert(key,
-				exactVariable(getVariableAssignment(key, true, clock_.millis()), key, type), type, defaultValue);
+				exactVariable(getVariableAssignment(key, true, resolutionTime()), key, type), type, defaultValue);
 	}
 
 	// Goal properties sorted by name (the order 1.x published them in), with nested maps and lists copied.
@@ -1750,6 +1763,8 @@ public final class Context implements AutoCloseable {
 		Map<String, Object> variables = Collections.emptyMap();
 		Map<String, Object> exactNumbers = Collections.emptyMap();
 		int attrsSeq;
+		// The last successful rule and audience check (see attributesMatch); null until one ran.
+		volatile AttributesCheck attributesChecked;
 
 		// Switchback grid this assignment was resolved under; compared by switchbackConfigMatches.
 		boolean switchback;
@@ -1848,10 +1863,44 @@ public final class Context implements AutoCloseable {
 			return !assignment.assigned && !assignment.ruleOverride && !assignment.overridden;
 		} else if (assignment.ruleOverride || Objects.equals(custom, assignment.customAssignment)) {
 			// A matching rule wins over a custom assignment, so a custom change is not staleness.
-			return experimentMatches(experiment, assignment) && ruleMatches(experiment, assignment)
-					&& audienceMatches(experiment.data, assignment);
+			return experimentMatches(experiment, assignment) && attributesMatch(experiment, assignment);
 		}
 		return false;
+	}
+
+	// ruleMatches and audienceMatches re-resolve against the current attributes whenever one was set
+	// since the assignment was built, which until the assignment is rebuilt would repeat on every read.
+	// A passing check is recorded with the attribute sequence and the installed ContextExperiment
+	// (replaced by every refresh) it ran against; while both are unchanged, it would pass again and is
+	// skipped. The other state the checks read cannot change their result in between: the assignment's
+	// own fields change only when it is rebuilt, and the one result a unit set later could change (a
+	// split rule resolved without its unit) is evicted by setUnit while unexposed and pinned once
+	// exposed. The record is written under the read lock: concurrent readers may overwrite each
+	// other's, which can only cause one more check, never skip one. setAttribute adds the attribute
+	// under the write lock before bumping attrsSeq_, so a recorded sequence was checked with every
+	// attribute it counts.
+	private boolean attributesMatch(final ContextExperiment experiment, final Assignment assignment) {
+		final int attrsSeq = attrsSeq_.get();
+		final AttributesCheck checked = assignment.attributesChecked;
+		if ((checked != null) && (checked.attrsSeq == attrsSeq) && (checked.experiment == experiment)) {
+			return true;
+		}
+
+		if (ruleMatches(experiment, assignment) && audienceMatches(experiment.data, assignment)) {
+			assignment.attributesChecked = new AttributesCheck(attrsSeq, experiment);
+			return true;
+		}
+		return false;
+	}
+
+	private static final class AttributesCheck {
+		AttributesCheck(int attrsSeq, ContextExperiment experiment) {
+			this.attrsSeq = attrsSeq;
+			this.experiment = experiment;
+		}
+
+		final int attrsSeq;
+		final ContextExperiment experiment;
 	}
 
 	// The slot's serving resolution: reused when this slot already read it (unless no linked unit was
@@ -2001,9 +2050,14 @@ public final class Context implements AutoCloseable {
 		}
 	}
 
-	// now is the caller's single clock reading for this resolution, so the cache key, the drawn
-	// period and a switchback exposure's exposedAt all agree.
-	private Assignment getAssignment(final String experimentName, final long now) {
+	private long resolutionTime() {
+		return hasSwitchback_ ? clock_.millis() : CLOCK_NOT_READ;
+	}
+
+	// callerNow is the caller's single clock reading for this resolution, so the cache key, the drawn
+	// period and a switchback exposure's exposedAt all agree. A switchback installed by a refresh
+	// after the caller skipped the clock reads it here.
+	private Assignment getAssignment(final String experimentName, final long callerNow) {
 		final ReentrantReadWriteLock.ReadLock readLock = contextLock_.readLock();
 		// The cached slot the read path found stale (null on a miss). The write path does not
 		// recheck that same object: a concurrent install is always a different object, while a
@@ -2015,6 +2069,7 @@ public final class Context implements AutoCloseable {
 			readLock.lock();
 
 			final ContextExperiment experiment = Context.this.getExperiment(experimentName);
+			final long now = switchbackNow(experiment, callerNow);
 			final Assignment assignment = assignmentCache_
 					.get(assignmentCacheKey(experimentName, currentSwitchbackPeriod(experiment, now)));
 
@@ -2036,6 +2091,7 @@ public final class Context implements AutoCloseable {
 			final Integer custom = cassignments_.get(experimentName);
 			final Integer override = overrides_.get(experimentName);
 			final ContextExperiment experiment = Context.this.getExperiment(experimentName);
+			final long now = switchbackNow(experiment, callerNow);
 			final long periodIndex = currentSwitchbackPeriod(experiment, now);
 			final String cacheKey = assignmentCacheKey(experimentName, periodIndex);
 
@@ -2250,6 +2306,13 @@ public final class Context implements AutoCloseable {
 	// ends up the one returned, so on the non-peek path each candidate's applicable holdouts fire
 	// as it is visited - the ordinary experiment exposure is still emitted only for the winner,
 	// by the caller. peek must stay side-effect free, so it skips triggering entirely.
+	private long switchbackNow(final ContextExperiment experiment, final long callerNow) {
+		if ((callerNow != CLOCK_NOT_READ) || (experiment == null) || !isSwitchback(experiment.data)) {
+			return callerNow;
+		}
+		return clock_.millis();
+	}
+
 	private Assignment getVariableAssignment(final String key, final boolean peek, final long now) {
 		final List<ContextExperiment> keyExperimentVariables = getVariableExperiments(key);
 
@@ -2552,11 +2615,13 @@ public final class Context implements AutoCloseable {
 			}
 		}
 
+		boolean hasSwitchback = false;
 		for (final Experiment experiment : data.experiments) {
 			final ContextExperiment contextExperiment = new ContextExperiment();
 			contextExperiment.data = experiment;
 			contextExperiment.holdouts = resolveApplicableHoldouts(experiment, holdoutsById);
 			if (isSwitchback(experiment)) {
+				hasSwitchback = true;
 				// Holdouts never apply to a switchback (see resolveSwitchbackAssignment).
 				contextExperiment.holdouts = null;
 				contextExperiment.switchbackSourceTypes = SwitchbackServing.sourceTypes(experiment.switchbackClusters);
@@ -2672,6 +2737,7 @@ public final class Context implements AutoCloseable {
 			indexVariables_ = indexVariables;
 			holdoutsById_ = holdoutsById;
 			data_ = data;
+			hasSwitchback_ = hasSwitchback;
 
 			setRefreshTimer();
 		} finally {
@@ -2689,6 +2755,7 @@ public final class Context implements AutoCloseable {
 			indexVariables_ = new HashMap<String, List<ContextExperiment>>();
 			holdoutsById_ = new HashMap<Integer, Experiment>();
 			data_ = new ContextPayload();
+			hasSwitchback_ = false;
 			failed_ = true;
 			readyError_ = exception;
 		} finally {
@@ -2810,6 +2877,7 @@ public final class Context implements AutoCloseable {
 	// Id-keyed view of the holdouts installed by the most recent setData, used to resolve a
 	// holdout's live definition independent of any stale Experiment reference a caller holds.
 	private Map<Integer, Experiment> holdoutsById_;
+	private volatile boolean hasSwitchback_;
 	// Source of ContextExperiment.switchbackGeneration; guarded by dataLock_ write.
 	private long switchbackGenerationCounter_;
 	private final ReentrantReadWriteLock contextLock_ = new ReentrantReadWriteLock();

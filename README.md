@@ -220,6 +220,10 @@ Object plan = context.attribute("plan");
 Map<String, Object> attributes = context.attributes();
 ```
 
+`Map` and `List` values are copied when you set them. Any other value you change in place after setting it (an array,
+or your own object) is only picked up by the check after the next `setAttribute`; call `setAttribute` again to apply
+the change.
+
 ### System attributes
 
 The configured `application` and `environment` names are always available to audience filters and assignment-rule
@@ -369,6 +373,24 @@ ABsmartlyClient client = ABsmartlyClient.builder()
 `Transport` is a single method, `CompletableFuture<Response> send(Request)`, so an OkHttp or `HttpURLConnection`
 transport (on Android), a proxy, tracing or a test double is a few lines. A transport you supply stays yours: the
 client does not close it.
+
+#### Compressed context responses
+
+`JdkHttpTransport` requests the context with `Accept-Encoding: gzip` and decodes gzip responses; this needs nothing
+extra. To also accept Brotli (`br`), which is usually smaller, add the optional decoder (MIT licence, about 100 KB, pure
+Java, no dependencies). The SDK finds it on the classpath at run time and then sends `Accept-Encoding: gzip, br`:
+
+```groovy
+dependencies {
+    implementation 'org.brotli:dec:0.1.2'
+}
+```
+
+A response the SDK cannot decode (for example `br` without `org.brotli:dec`, or `zstd`), that fails to decode or that
+would decode to more than 64 MB is returned as received, with a warning in the log. Publishing (`PUT`) asks for no
+compression. A `Transport` you supply decides its own `Accept-Encoding` and must hand the SDK the decoded body.
+
+The SDK looks the decoder up by name; the R8/ProGuard rules in the jar keep it, so shrinking needs no extra rule.
 
 ### Logging
 

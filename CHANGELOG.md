@@ -56,8 +56,7 @@ support window.
 
 ### Added
 
-- Switchback serving (cluster-defined switchbacks, see [SWITCHBACK.md](SWITCHBACK.md)), and holdouts, as on the
-  unreleased 1.x main.
+- Switchback serving (cluster-defined switchbacks, see [SWITCHBACK.md](SWITCHBACK.md)), as in 1.10.0, and holdouts.
 - Typed variables: `variable(key, default)` typed by the default, `variable(key, Class, default)` mapping JSON objects
   to your class, and `peekVariable` twins.
 - `clearOverride`, `clearCustomAssignment`, `overrides()`, `customAssignments()`, `track(goal)`.
@@ -66,7 +65,70 @@ support window.
 - R8/ProGuard consumer rules in the jar (`META-INF/proguard/absmartly-core-api.pro`); R8 applies them
   automatically. 1.x rules for `com.fasterxml.jackson.**` and `com.absmartly.sdk.json.**` can be removed.
 
-## 1.9.0 (unreleased)
+### Includes the 1.10.x fixes
+
+2.0.0 carries every change of 1.10.0, 1.10.1 and 1.10.2 (below), in the 2.0 API:
+
+- Compressed context responses (1.10.2): the default `JdkHttpTransport` sends `Accept-Encoding: gzip` on the context
+  `GET` (`gzip, br` when the optional `org.brotli:dec` artifact is on the classpath) and decodes the response as its
+  `Content-Encoding` says. A body it cannot decode, that fails to decode or that would decode to more than 64 MB is
+  returned as received, with a warning. A `GET` that carries your own `Accept-Encoding`, and every `PUT` (publish), is
+  sent and returned unchanged. A custom `Transport` is not affected. See
+  [Compressed context responses](README.md#compressed-context-responses).
+- A cached assignment is re-checked once per attribute change, not on every read after `setAttribute` (1.10.1).
+  2.0 copies `Map` and `List` attribute values when they are set, so changing those in place never affected 2.0. Any
+  other value you change in place (an array, or your own object) is picked up only by the check after the next
+  `setAttribute`, as in 1.10.1: call `setAttribute` again to apply it. Assignments and exposures for attributes set
+  with `setAttribute` are unchanged.
+- A switchback field of the wrong JSON shape is read as null with a warning instead of failing the context, and
+  without a switchback in the context data, reads do not consult the clock (1.10.0). The typed `variable` and
+  `peekVariable` reads follow the same rule.
+- Concurrent first `treatment` or `variableValue` calls for the same experiment record one exposure (1.10.0).
+
+## 1.10.2 (2026-12-14)
+
+### Added
+
+- Brotli (`br`) responses are decoded when the optional `org.brotli:dec` artifact (MIT licence, about 100 KB, pure Java, no dependencies) is on the classpath. The SDK declares it as an optional dependency, so it is not installed unless you add it yourself. See [Compressed context responses](README.md#compressed-context-responses).
+
+### Changed
+
+- The default HTTP client (`DefaultHTTPClient`, used unless you pass your own `HTTPClient`) now asks for compressed responses: every `get`, which the SDK uses to fetch the context, sends `Accept-Encoding: gzip` (`gzip, br` with `org.brotli:dec`), and the response is decoded as its `Content-Encoding` says. Earlier versions sent no `Accept-Encoding` and failed to load a context that a server or proxy sent gzip-compressed anyway. Affected: applications that use the default HTTP client; custom `HTTPClient` implementations are not affected.
+  - A response without `Content-Encoding` is read as before. One whose `Content-Encoding` the SDK cannot decode (for example `br` without `org.brotli:dec`, or `zstd`), that fails to decode, or that would decode to more than 64 MB is returned as received, as before, with a warning in the log.
+  - If you pass your own `Accept-Encoding` header to `get`, it is sent unchanged and the body is returned as received, as before. `put` and `post` (publishing) are not changed.
+  - httpclient5 5.6 and later negotiate and decode compression themselves, with br only through Brotli4j. The default HTTP client turns that off through its request configuration, so the SDK's own negotiation and decoding, which match its `Accept-Encoding`, are the only ones on every httpclient5 version, also after shrinking with R8 or ProGuard. Losing httpclient5's own compression handling affects only applications that already resolve httpclient5 5.6 or later instead of the declared 5.1.3 (the new `get` negotiation above applies to every application). For them, a default `get` now negotiates only the SDK's codings (gzip, and br with `org.brotli:dec`) instead of httpclient5's `gzip, x-gzip, deflate`, so deflate is no longer requested or decoded. On the raw paths, 1.10.1 let httpclient5 add `Accept-Encoding: gzip, x-gzip, deflate` to `put` and `post` and decode their responses, and decode the response of a `get` that carried your own `Accept-Encoding`. 1.10.2 adds no `Accept-Encoding` to `put` and `post` and returns those bodies as received. Headers you pass are still sent unchanged.
+
+## 1.10.1 (2026-12-10)
+
+### Changed
+
+- An attribute value that you change in place after setting it (for example a `Map` you keep and modify), or a custom `AudienceMatcher` whose result changes on its own, is now only picked up by the check on the first read after a later `setAttribute` call (for any attribute). A change made after that check is no longer picked up by later reads; 1.7.0 to 1.10.0 picked it up only because they re-checked on every read after a `setAttribute`. To apply such a change, call `setAttribute` again. This matches the JavaScript SDK. Experiment data edited in place through `getData()` behaves the same way. Treat the installed `ContextData` as read-only, and use `refresh()` to install changed experiment data.
+
+### Fixed
+
+- After `setAttribute`, every later `getTreatment`, `peekTreatment`, `getVariableValue` or `peekVariableValue` re-checked the audience and assignment rules of the experiment it read, rebuilding the attribute map each time, until the assignment was rebuilt (about 0.6-1.4 us and 1.9-2.6 KB per read, depending on the attributes and rules, instead of about 60 ns and no allocation). Once a check confirms a cached assignment, later reads reuse that result until an attribute is set or a refresh installs new experiment data. For attributes set with `setAttribute`, assignments and exposures are the same as in 1.10.0: an attribute change that flips an audience or assignment-rule result is still applied on the next read, with the same variant and exposure 1.10.0 gives. Affected: `core-api` 1.7.0 to 1.10.0 and `core-api-java6` 1.8.0 to 1.10.0.
+
+## 1.10.0 (2026-11-24)
+
+This release is backwards compatible with 1.9.0: the public API only gains members, and experiments that are not switchbacks are assigned, exposed and published exactly as in 1.9.0.
+
+### Added
+
+- Switchback experiments. An experiment served with `randomizationType: "switchback"` is assigned per cluster and time period instead of per unit: `getTreatment`, `peekTreatment`, `getVariableValue` and `peekVariableValue` return the variant of the current period, and the SDK records one exposure per period. The cluster is the value of the attribute path that the experiment's `switchbackClusters` links to one of the context's units. There is no new method to call. See [SWITCHBACK.md](SWITCHBACK.md) for the serving rules.
+- `Experiment` fields for switchbacks: `randomizationType`, `switchbackClusters`, `switchbackClusterValues`, `switchbackStartAt`, `switchbackPeriodMs`, `switchbackCarryoverDurationMs`, `switchbackBurnInDurationMs`, `switchbackBurnOutDurationMs`, `switchbackDesignType` and `switchbackEstimand`, and the static helper `Experiment.orderedEquals`. On an experiment that is not a switchback, `randomizationType` is absent (null) or `"unit"`, and the `switchback*` fields are normally null.
+- The `com.absmartly.sdk.internal.Switchback*` classes that implement the serving rules, and `com.absmartly.sdk.json.SwitchbackFieldDeserializer`, which reads a switchback field of the wrong JSON shape (for example an object where a string or number is expected) as null with a warning instead of failing the context, so every payload 1.9.0 decodes also decodes in 1.10.0. `SwitchbackFieldDeserializer` is public so that the README's ProGuard rule keeps it. None of these classes are part of the supported API.
+
+### Changed
+
+- Switchback experiments are now served as switchbacks. 1.9.0 ignores the switchback fields and gives a switchback experiment a sticky per-unit assignment on its `unitType` (or nothing, without one), which does not follow the experiment's schedule. Affected: only applications that receive switchback experiments; after upgrading, their units get the period's cluster variant and their exposures follow the schedule. Holdouts never apply to a switchback.
+- `Experiment.equals` and `hashCode` also compare the switchback fields, and compare `switchbackClusters` in its declared order, and `Experiment.toString` lists them. Two `Experiment`s that differ only in these fields were equal in 1.9.0. Affected: code that compares, hashes or parses the string form of `Experiment` objects from context data.
+- With a switchback in the context data, reads consult the clock once per call to find the current period; without one, they do not, as in 1.9.0.
+
+### Fixed
+
+- Concurrent first calls to `getTreatment` or `getVariableValue` for the same experiment could each record an exposure; now only one is recorded.
+
+## 1.9.0 (2026-11-16)
 
 ### Changed
 
