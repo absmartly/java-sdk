@@ -1298,12 +1298,15 @@ class ContextSwitchbackTest {
 		final Object exposed = expose.invoke(context, "sb.arm", assignment, Long.MIN_VALUE);
 		final Field variant = exposed.getClass().getDeclaredField("variant");
 		variant.setAccessible(true);
-		final Field variables = exposed.getClass().getDeclaredField("variables");
-		variables.setAccessible(true);
+		final Field variantVariables = exposed.getClass().getDeclaredField("variantVariables");
+		variantVariables.setAccessible(true);
+		final Object variables = variantVariables.get(exposed);
+		final Field map = variables.getClass().getDeclaredField("variables");
+		map.setAccessible(true);
 
 		assertEquals(EXPECTED_2_ARMS[2], variant.getInt(assignment));
 		assertEquals(EXPECTED_2_ARMS[3], variant.getInt(exposed));
-		assertEquals(EXPECTED_2_ARMS[3], ((Map<?, ?>) variables.get(exposed)).get("sb.arm"));
+		assertEquals(EXPECTED_2_ARMS[3], ((Map<?, ?>) map.get(variables)).get("sb.arm"));
 		assertEquals(1, context.pendingEventCount());
 		assertArrayEquals(
 				new ExposurePayload[]{exposure(1, "exp_sb", EXPECTED_2_ARMS[3], ANCHOR + 3 * HOUR, true, true)},

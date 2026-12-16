@@ -934,23 +934,83 @@ class JdkHttpTransportTest {
 	}
 
 	@Test
-	void rejectedCompletionHandOffFailsTheRequest() {
+	void rejectedCompletionHandOffDeliversTheOutcomeInline() {
 		final java.util.concurrent.Executor refusing = command -> {
 			throw new java.util.concurrent.RejectedExecutionException("saturated");
 		};
-		final java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder(base.resolve("/context"))
-				.build();
-		final CompletableFuture<String> done = CompletableFuture.completedFuture("response");
-		final CompletionException error = assertThrows(CompletionException.class,
-				() -> JdkHttpTransport.onExecutor(done, refusing, request).orTimeout(5, TimeUnit.SECONDS).join());
-		assertTrue(error.getCause() instanceof TransportException, error.getCause().toString());
-		assertEquals("GET /context could not be scheduled on the transport executor", error.getCause().getMessage());
-		final java.util.concurrent.ExecutorService pool = Executors.newSingleThreadExecutor();
+		assertEquals("response", JdkHttpTransport.onExecutor(CompletableFuture.completedFuture("response"), refusing)
+				.orTimeout(5, TimeUnit.SECONDS).join());
+		final IllegalStateException failure = new IllegalStateException("failed");
+		final CompletionException error = assertThrows(CompletionException.class, () -> JdkHttpTransport
+				.onExecutor(CompletableFuture.<String> failedFuture(failure), refusing).join());
+		assertSame(failure, error.getCause());
+	}
+
+	// The collector accepted the PUT; a callback executor that refuses the hand-off must not turn that 204 into a
+	// failure, which the context would requeue and send again.
+	@Test
+	void anAcknowledgedPublishSucceedsWhenTheCallbackHandOffIsRefused() {
+		final AtomicInteger puts = new AtomicInteger();
+		server.createContext("/ack", exchange -> {
+			exchange.getRequestBody().readAllBytes();
+			puts.incrementAndGet();
+			exchange.sendResponseHeaders(204, -1);
+			exchange.close();
+		});
+		final java.util.concurrent.ExecutorService pool = Executors.newCachedThreadPool();
+		final java.util.concurrent.atomic.AtomicBoolean refuse = new java.util.concurrent.atomic.AtomicBoolean();
+		// The JDK client runs its own tasks on this executor too: refuse only the transport's own completion hand-off.
+		final java.util.concurrent.Executor refusingAfterResponse = command -> {
+			if (refuse.get() && command.getClass().getName().startsWith(JdkHttpTransport.class.getName())) {
+				throw new java.util.concurrent.RejectedExecutionException("saturated");
+			}
+			pool.execute(command);
+		};
 		try {
-			assertEquals("response", JdkHttpTransport.onExecutor(done, pool, request).join());
+			final JdkHttpTransport transport = JdkHttpTransport.builder().executor(refusingAfterResponse).build();
+			refuse.set(true);
+			final Transport.Response response = transport.send(new Transport.Request("PUT", base.resolve("/ack"),
+					Map.of(), "{}".getBytes(StandardCharsets.UTF_8))).orTimeout(5, TimeUnit.SECONDS).join();
+			assertEquals(204, response.statusCode());
+			assertEquals(1, puts.get());
 		} finally {
 			pool.shutdownNow();
 		}
+	}
+
+	@Test
+	void anInvalidHeaderValueIsNeverInTheError() {
+		final String key = "\ufeffsynthetic-secret-key";
+		final JdkHttpTransport transport = JdkHttpTransport.create();
+		final IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+				() -> transport.send(new Transport.Request("GET", base.resolve("/context"), Map.of("X-API-Key", key),
+						null)));
+		assertEquals("Invalid HTTP request header 'X-API-Key'", error.getMessage());
+		for (Throwable t = error; t != null; t = t.getCause()) {
+			assertFalse(String.valueOf(t.getMessage()).contains("synthetic-secret-key"), t.toString());
+		}
+		assertEquals(0, calls.get());
+	}
+
+	@Test
+	void closeReleasesTheHttpClient() throws Exception {
+		final JdkHttpTransport transport = JdkHttpTransport.create();
+		assertEquals(200, transport.send(new Transport.Request("GET", base.resolve("/context"), Map.of(), null))
+				.join().statusCode());
+		final java.lang.ref.WeakReference<HttpClient> client = new java.lang.ref.WeakReference<HttpClient>(
+				transport.httpClient());
+		transport.close();
+		assertNull(transport.httpClient(), "the closed transport no longer references its HTTP client");
+		final CompletionException closed = assertThrows(CompletionException.class,
+				() -> transport.send(new Transport.Request("GET", base.resolve("/context"), Map.of(), null)).join());
+		assertTrue(closed.getCause() instanceof IllegalStateException);
+		// The transport stays reachable here; its HTTP client must still be collectable.
+		for (int i = 0; (i < 100) && (client.get() != null); ++i) {
+			System.gc();
+			Thread.sleep(50);
+		}
+		assertNull(client.get(), "the HTTP client was released while the closed transport is still reachable");
+		assertNotNull(transport);
 	}
 
 	@Test

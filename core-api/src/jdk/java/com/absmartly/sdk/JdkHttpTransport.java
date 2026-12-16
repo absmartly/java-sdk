@@ -10,7 +10,6 @@ import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -19,6 +18,7 @@ import org.jspecify.annotations.Nullable;
 
 import com.absmartly.sdk.internal.AsyncExecutor;
 import com.absmartly.sdk.internal.ContentEncodings;
+import com.absmartly.sdk.internal.Futures;
 
 /**
  * The default {@link Transport}, over {@code java.net.http.HttpClient} (Java 11+). Not available on Android, which has
@@ -93,7 +93,12 @@ public final class JdkHttpTransport implements Transport {
 				.method(request.method(), (body != null) ? HttpRequest.BodyPublishers.ofByteArray(body)
 						: HttpRequest.BodyPublishers.noBody());
 		for (final Map.Entry<String, String> header : request.headers().entrySet()) {
-			http.header(header.getKey(), header.getValue());
+			try {
+				http.header(header.getKey(), header.getValue());
+			} catch (final IllegalArgumentException e) {
+				// The JDK's message quotes the value, which can be the API key: name the header only, with no cause.
+				throw new IllegalArgumentException("Invalid HTTP request header '" + header.getKey() + "'");
+			}
 		}
 		if (negotiateEncoding) {
 			http.header("Accept-Encoding", ContentEncodings.get().acceptEncoding());
@@ -150,7 +155,7 @@ public final class JdkHttpTransport implements Transport {
 		final long waitNanos = (requestTimeout_ != null)
 				? Math.max(0, Math.min(TimeUnit.MILLISECONDS.toNanos(DRAIN_WAIT_MS), deadline - System.nanoTime()))
 				: TimeUnit.MILLISECONDS.toNanos(DRAIN_WAIT_MS);
-		return onCallbackExecutor(drained.copy().completeOnTimeout(null, waitNanos, TimeUnit.NANOSECONDS), hop)
+		return onCallbackExecutor(drained.copy().completeOnTimeout(null, waitNanos, TimeUnit.NANOSECONDS))
 				.thenCompose(ignored -> {
 					hopObserver.onHop();
 					return attempt(hop, execCount, redirects + 1, deadline, decode);
@@ -270,7 +275,6 @@ public final class JdkHttpTransport implements Transport {
 		}
 	}
 
-	// The redirect this transport follows (same origin, within MAX_REDIRECTS), or null.
 	private static java.net.@Nullable URI redirectTarget(final java.net.URI from,
 			final java.net.http.HttpHeaders headers, final int redirects) {
 		final java.util.Optional<String> location = headers.firstValue("Location");
@@ -293,10 +297,14 @@ public final class JdkHttpTransport implements Transport {
 		if ((requestTimeout_ != null) && (deadline - System.nanoTime() <= 0)) {
 			return timedOut(request, " timed out", null);
 		}
+		final HttpClient client = httpClient_;
+		if (client == null) {
+			return CompletableFuture.failedFuture(new IllegalStateException("JdkHttpTransport is closed"));
+		}
 		exchangesStarted_.incrementAndGet();
 		final CompletableFuture<Void> redirectDrained = new CompletableFuture<Void>();
 		final AtomicReference<java.net.@Nullable URI> redirectTo = new AtomicReference<java.net.@Nullable URI>();
-		final CompletableFuture<HttpResponse<byte[]>> sent = httpClient_.sendAsync(request,
+		final CompletableFuture<HttpResponse<byte[]>> sent = client.sendAsync(request,
 				bodyHandler(request, redirects, redirectDrained, redirectTo));
 		// HttpRequest.timeout stops applying once the headers arrive, so the deadline is also enforced on the whole
 		// exchange, up to the last byte of the body. The deadline goes on a copy: orTimeout completes the future it is
@@ -305,7 +313,7 @@ public final class JdkHttpTransport implements Transport {
 		final CompletableFuture<HttpResponse<byte[]>> timed = (requestTimeout_ != null)
 				? sent.copy().orTimeout(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)
 				: sent;
-		return onCallbackExecutor(timed, request)
+		return onCallbackExecutor(timed)
 				.handle((response, error) -> {
 					if (error == null) {
 						if (isRetryableStatus(response.statusCode()) && (execCount <= maxRetries_)) {
@@ -319,7 +327,7 @@ public final class JdkHttpTransport implements Transport {
 						return CompletableFuture.completedFuture(new Response(response.statusCode(), "",
 								decode ? decode(response) : response.body()));
 					}
-					final Throwable cause = unwrap(error);
+					final Throwable cause = Futures.unwrap(error);
 					if (cause instanceof java.util.concurrent.TimeoutException) {
 						// Stops the exchange where the JDK supports it: from JDK 16 cancelling closes the connection;
 						// JDK 11's client ignores it and finishes reading the response in the background.
@@ -346,27 +354,30 @@ public final class JdkHttpTransport implements Transport {
 				new RequestTimeoutException(request.method() + " " + request.uri().getPath() + what, cause));
 	}
 
-	// Moves a completion onto the callback executor. An executor that rejects the task (shut down, or saturated)
-	// fails the request with a TransportException instead of leaving its future incomplete forever.
-	private <T> CompletableFuture<T> onCallbackExecutor(final CompletableFuture<T> source, final HttpRequest request) {
-		return onExecutor(source, callbackExecutor_, request);
+	private <T> CompletableFuture<T> onCallbackExecutor(final CompletableFuture<T> source) {
+		return onExecutor(source, callbackExecutor_);
 	}
 
-	static <T> CompletableFuture<T> onExecutor(final CompletableFuture<T> source, final Executor executor,
-			final HttpRequest request) {
+	// Moves a completion onto the callback executor. If the executor rejects the task (shut down, or saturated), the
+	// outcome is delivered on the completing thread instead, as the 1.x Apache client always did: a response that
+	// arrived, such as the 204 of a publish the collector accepted, is never turned into a failure that gets resent.
+	static <T> CompletableFuture<T> onExecutor(final CompletableFuture<T> source, final Executor executor) {
 		final CompletableFuture<T> moved = new CompletableFuture<T>();
-		source.whenComplete((value, error) -> dispatch(executor, () -> {
-			if (error != null) {
-				moved.completeExceptionally(error);
-			} else {
-				moved.complete(value);
+		source.whenComplete((value, error) -> {
+			final Runnable settle = () -> {
+				if (error != null) {
+					moved.completeExceptionally(error);
+				} else {
+					moved.complete(value);
+				}
+			};
+			try {
+				executor.execute(settle);
+			} catch (final RuntimeException rejected) {
+				settle.run();
 			}
-		}, moved, request));
+		});
 		return moved;
-	}
-
-	private void dispatch(final Runnable task, final CompletableFuture<?> target, final HttpRequest request) {
-		dispatch(callbackExecutor_, task, target, request);
 	}
 
 	private static void dispatch(final Executor executor, final Runnable task, final CompletableFuture<?> target,
@@ -384,7 +395,7 @@ public final class JdkHttpTransport implements Transport {
 	private CompletableFuture<Response> retry(final HttpRequest request, final int execCount, final boolean decode) {
 		final CompletableFuture<Void> due = new CompletableFuture<Void>();
 		CompletableFuture.delayedExecutor(retryDelayMillis(execCount), TimeUnit.MILLISECONDS, Runnable::run)
-				.execute(() -> dispatch(() -> due.complete(null), due, request));
+				.execute(() -> dispatch(callbackExecutor_, () -> due.complete(null), due, request));
 		return due.thenCompose(ignored -> attempt(request, execCount + 1, decode));
 	}
 
@@ -412,23 +423,44 @@ public final class JdkHttpTransport implements Transport {
 	}
 
 	/**
-	 * Stops accepting requests. The JDK 11 {@code HttpClient} has no close method; its threads exit once idle and
-	 * unreferenced.
+	 * Stops accepting requests and releases the HTTP client: on JDK 21 and later it is shut down (requests in flight
+	 * still complete), and on every JDK this transport stops referencing it, so its selector thread exits once it is
+	 * idle even if this transport stays reachable. Requests that start after close, including retries and redirect
+	 * hops of a request in flight, fail.
 	 */
 	@Override
 	public void close() {
 		closed_ = true;
+		final HttpClient client = httpClient_;
+		httpClient_ = null;
+		if ((client != null) && (SHUTDOWN != null)) {
+			try {
+				SHUTDOWN.invoke(client);
+			} catch (final ReflectiveOperationException | RuntimeException e) {
+				// The reference is dropped either way, which releases the client once its exchanges finish.
+			}
+		}
+	}
+
+	// For tests.
+	@Nullable
+	HttpClient httpClient() {
+		return httpClient_;
+	}
+
+	// HttpClient.shutdown(), added in JDK 21; looked up by name because the SDK compiles for Java 11.
+	private static final java.lang.reflect.@Nullable Method SHUTDOWN = shutdownMethod();
+
+	private static java.lang.reflect.@Nullable Method shutdownMethod() {
+		try {
+			return HttpClient.class.getMethod("shutdown");
+		} catch (final NoSuchMethodException e) {
+			return null;
+		}
 	}
 
 	static boolean isRetryableStatus(final int statusCode) {
 		return (statusCode == 502) || (statusCode == 503);
-	}
-
-	private static Throwable unwrap(Throwable error) {
-		while ((error instanceof CompletionException) && (error.getCause() != null)) {
-			error = error.getCause();
-		}
-		return error;
 	}
 
 	public static final class Builder {
@@ -507,7 +539,8 @@ public final class JdkHttpTransport implements Transport {
 		private @Nullable Executor executor_;
 	}
 
-	private final HttpClient httpClient_;
+	// Null once closed.
+	private volatile @Nullable HttpClient httpClient_;
 	private final Executor callbackExecutor_;
 	// Exchanges handed to the HTTP client, for tests: a request that is cancelled at once may never reach a server.
 	final java.util.concurrent.atomic.AtomicInteger exchangesStarted_ = new java.util.concurrent.atomic.AtomicInteger();

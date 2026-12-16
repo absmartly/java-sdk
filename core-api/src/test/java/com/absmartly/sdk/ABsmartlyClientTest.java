@@ -288,7 +288,6 @@ class ABsmartlyClientTest extends TestUtils {
 		assertEquals(Collections.emptyMap(), context.variable("items", Collections.emptyMap()),
 				"an array is not a map: the default");
 
-		// A constructible collection default keeps its class.
 		final java.util.TreeMap<String, Object> limits = context.peekVariable("limits", new java.util.TreeMap<>());
 		assertEquals(new java.util.TreeMap<>(Map.of("cart", 3)), limits);
 		final java.util.LinkedList<String> linked = context.peekVariable("items", new java.util.LinkedList<>());
@@ -298,7 +297,6 @@ class ABsmartlyClientTest extends TestUtils {
 		final java.util.LinkedList<String> listFallback = new java.util.LinkedList<>();
 		assertSame(listFallback, context.peekVariable("limits", listFallback), "an object is not a list");
 
-		// Non-constructible sorted and set defaults convert into a class of the same shape.
 		final java.util.SortedMap<String, Object> sorted = context.peekVariable("limits",
 				Collections.emptySortedMap());
 		assertEquals(new java.util.TreeMap<>(Map.of("cart", 3)), sorted);
@@ -1548,6 +1546,203 @@ class ABsmartlyClientTest extends TestUtils {
 		while ((list.size() < size) && (System.nanoTime() < deadline)) {
 			Thread.onSpinWait();
 		}
+	}
+
+	// Records every streamed event and whether the stream completed.
+	static final class Recorder implements Flow.Subscriber<ContextEvent> {
+		final List<ContextEvent.Type> types = Collections.synchronizedList(new ArrayList<>());
+		final CountDownLatch completed = new CountDownLatch(1);
+
+		@Override
+		public void onSubscribe(final Flow.Subscription subscription) {
+			subscription.request(Long.MAX_VALUE);
+		}
+
+		@Override
+		public void onNext(final ContextEvent item) {
+			types.add(item.type());
+		}
+
+		@Override
+		public void onError(final Throwable throwable) {}
+
+		@Override
+		public void onComplete() {
+			completed.countDown();
+		}
+	}
+
+	@Test
+	void closingFromTheReadyContinuationKeepsReadyInTheStream() throws InterruptedException {
+		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
+		final ABsmartlyClient client = client(new FakeTransport(request -> "GET".equals(request.method()) ? get
+				: CompletableFuture.completedFuture(new Transport.Response(200, "OK", new byte[0]))));
+		final Context context = client.newContext(SESSION);
+		final Recorder recorder = new Recorder();
+		context.events().subscribe(recorder);
+		final CompletableFuture<Void> closed = context.readyAsync().thenAccept(Context::close);
+		get.complete(new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
+		closed.join();
+
+		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		assertEquals(List.of(ContextEvent.Type.READY, ContextEvent.Type.CLOSE), recorder.types);
+	}
+
+	@Test
+	void closingTheClientFromTheCloseContinuationKeepsCloseInTheClientStream() throws InterruptedException {
+		final CompletableFuture<Transport.Response> put = new CompletableFuture<>();
+		final ABsmartlyClient client = client(new FakeTransport(request -> "PUT".equals(request.method()) ? put
+				: CompletableFuture.completedFuture(
+						new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)))));
+		final Context context = client.context(SESSION);
+		final Recorder recorder = new Recorder();
+		client.events().subscribe(recorder);
+		final List<ContextEvent.Type> listened = Collections.synchronizedList(new ArrayList<>());
+		client.onEvent(event -> listened.add(event.type()));
+		context.track("goal");
+		final CompletableFuture<Void> closed = context.closeAsync().thenRun(client::close);
+		put.complete(new Transport.Response(200, "OK", new byte[0]));
+		closed.join();
+
+		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		assertEquals(List.of(ContextEvent.Type.GOAL, ContextEvent.Type.PUBLISH, ContextEvent.Type.CLOSE),
+				recorder.types);
+		assertEquals(List.of(ContextEvent.Type.GOAL, ContextEvent.Type.PUBLISH, ContextEvent.Type.CLOSE), listened);
+	}
+
+	@Test
+	void aListenerCanStillWaitOnTheFutureItsEventFollows() {
+		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
+		final ABsmartlyClient client = client(new FakeTransport(request -> get));
+		final List<Context> waited = Collections.synchronizedList(new ArrayList<>());
+		client.newContext(ContextOptions.builder().unit("session_id", "u1").eventListener(event -> {
+			if (event.type() == ContextEvent.Type.READY) {
+				waited.add(event.context().readyAsync().join());
+			}
+		}).build());
+		get.complete(new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
+		awaitStreamed(waited, 1);
+	}
+
+	// A goal property whose JSON differs on every read: the event reports the bytes the PUT sent.
+	public static final class Counter {
+		private final AtomicInteger reads = new AtomicInteger();
+
+		public int getCount() {
+			return reads.incrementAndGet();
+		}
+	}
+
+	@Test
+	void publishEventReportsTheBodyThatWasSent() {
+		final FakeTransport transport = FakeTransport.ok(CONTEXT_JSON);
+		final ABsmartlyClient client = client(transport);
+		final Context context = client.context(SESSION);
+		final List<PublishEvent> published = Collections.synchronizedList(new ArrayList<>());
+		context.onEvent(event -> {
+			if (event instanceof PublishEvent) {
+				published.add((PublishEvent) event);
+			}
+		});
+		context.track("goal", Map.of("counter", new Counter()));
+		context.publish();
+
+		final Transport.Request put = transport.requests.stream().filter(r -> "PUT".equals(r.method())).findFirst()
+				.orElseThrow();
+		final String sent = new String(put.body(), StandardCharsets.UTF_8);
+		assertTrue(sent.contains("\"count\":1"), sent);
+		awaitStreamed(published, 1);
+		assertEquals(sent, published.get(0).toJson());
+	}
+
+	// A property that serializes once and then fails: the publish still succeeds and is still reported.
+	public static final class OneShot {
+		private final AtomicInteger reads = new AtomicInteger();
+
+		public int getValue() {
+			if (reads.incrementAndGet() > 1) {
+				throw new IllegalStateException("read twice");
+			}
+			return 7;
+		}
+	}
+
+	@Test
+	void aPropertyThatFailsOnASecondReadDoesNotSuppressThePublishEvent() {
+		final FakeTransport transport = FakeTransport.ok(CONTEXT_JSON);
+		final ABsmartlyClient client = client(transport);
+		final Context context = client.context(SESSION);
+		final List<PublishEvent> published = Collections.synchronizedList(new ArrayList<>());
+		context.onEvent(event -> {
+			if (event instanceof PublishEvent) {
+				published.add((PublishEvent) event);
+			}
+		});
+		context.track("goal", Map.of("once", new OneShot()));
+		assertDoesNotThrow(context::publish);
+		awaitStreamed(published, 1);
+		assertTrue(published.get(0).toJson().contains("\"value\":7"), published.get(0).toJson());
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	@Test
+	void closeReportsARefusedStreamCompletionWithoutFailing() {
+		final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
+		final java.util.concurrent.atomic.AtomicBoolean refuse = new java.util.concurrent.atomic.AtomicBoolean();
+		final java.util.concurrent.Executor executor = command -> {
+			if (refuse.get()) {
+				throw new java.util.concurrent.RejectedExecutionException("shut down");
+			}
+			pool.execute(command);
+		};
+		try {
+			final FakeTransport transport = FakeTransport.ok("{\"experiments\":[]}");
+			final ABsmartlyClient client = ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k")
+					.application("a").environment("e").transport(transport).executor(executor).build();
+			closeables.add(client);
+			final Context context = client.context(SESSION);
+			final Recorder recorder = new Recorder();
+			context.events().subscribe(recorder);
+			// CLOSE is delivered to the subscriber; once its delivery task is idle, the executor refuses, so only the
+			// stream's completion cannot be scheduled.
+			context.onEvent(event -> {
+				if (event.type() == ContextEvent.Type.CLOSE) {
+					awaitStreamed(recorder.types, 1);
+					try {
+						Thread.sleep(100);
+					} catch (final InterruptedException e) {
+						Thread.currentThread().interrupt();
+					}
+					refuse.set(true);
+				}
+			});
+			assertDoesNotThrow(() -> context.closeAsync().join());
+			assertEquals(List.of(ContextEvent.Type.CLOSE), recorder.types);
+			assertEquals(ContextState.CLOSED, context.state());
+			assertDoesNotThrow(() -> context.closeAsync().join());
+		} finally {
+			pool.shutdownNow();
+		}
+	}
+
+	@Test
+	void experimentsNullIsNoExperiments() {
+		final ContextData data = ContextData.fromJson("{\"experiments\":null,\"holdouts\":null}");
+		assertEquals(List.of(), data.experimentNames());
+		assertEquals("{\"experiments\":[],\"holdouts\":[]}", data.toJson());
+		final ABsmartlyClient client = client(FakeTransport.ok("{\"experiments\":null}"));
+		final Context context = client.context(SESSION, client.contextData());
+		assertEquals(ContextState.READY, context.state());
+		assertEquals(List.of(), context.experiments());
+		assertEquals(0, context.treatment("missing"));
+	}
+
+	@Test
+	void closingTheClientClosesTheTransportItCreated() {
+		final FakeTransport owned = FakeTransport.ok(CONTEXT_JSON);
+		ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k").application("a").environment("e")
+				.defaultTransport(() -> owned).build().close();
+		assertTrue(owned.closed);
 	}
 
 	private static void awaitStreamed(final List<?> list, final int size) {

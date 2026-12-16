@@ -31,6 +31,10 @@ support window.
   reaches another host (1.x's Apache client followed cross-host redirects). Differences: when its connection is reset
   the JDK client also retries a GET once on its own, a connect timeout that exhausts the retries raises
   `RequestTimeoutException`, and the 1.x keep-alive, connection-pool and security-provider settings are gone.
+  As with the 1.x client, a response that arrived is delivered even when the executor refuses the hand-off, so an
+  accepted publish is never resent; closing the transport releases its `HttpClient` (shut down on JDK 21+); and a
+  header value the JDK rejects (for example an API key with a stray character) is named in the error by its header
+  only, never by its value.
 - The JSON model (`com.absmartly.sdk.json`) and `jsonexpr` packages are internal; the public `ContextData`, `Exposure`
   and `Goal` value types replace them in the API.
 - Dependencies: Apache HttpClient 5, jsr305 and findbugs-annotations are gone; Jackson is shaded and relocated; SLF4J

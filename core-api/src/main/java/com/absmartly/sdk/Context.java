@@ -139,12 +139,13 @@ public final class Context implements AutoCloseable {
 				@Override
 				public void accept(ContextPayload data) {
 					Context.this.setData(data);
+					final Runnable ready = Context.this.stageEvent(ContextEventLogger.EventType.Ready, data);
 					final CompletableFuture<Void> rf = readyFuture_.getAndSet(COMPLETED_VOID_FUTURE);
 					if (rf != null) {
 						rf.complete(null);
 					}
 
-					Context.this.logEvent(ContextEventLogger.EventType.Ready, data);
+					ready.run();
 
 					if (Context.this.pendingEventCount() > 0) {
 						Context.this.setTimeout();
@@ -154,12 +155,14 @@ public final class Context implements AutoCloseable {
 				@Override
 				public Void apply(Throwable exception) {
 					Context.this.setDataFailed(exception);
+					final Runnable error = Context.this.stageEvent(ContextEventLogger.EventType.Error,
+							Futures.unwrap(exception));
 					final CompletableFuture<Void> rf = readyFuture_.getAndSet(COMPLETED_VOID_FUTURE);
 					if (rf != null) {
 						rf.complete(null);
 					}
 
-					Context.this.logError(exception);
+					error.run();
 
 					return null;
 				}
@@ -246,10 +249,7 @@ public final class Context implements AutoCloseable {
 	}
 
 	static RuntimeException unwrap(final Throwable error) {
-		Throwable cause = error;
-		while ((cause instanceof CompletionException) && (cause.getCause() != null)) {
-			cause = cause.getCause();
-		}
+		final Throwable cause = Futures.unwrap(error);
 		if (cause instanceof RuntimeException) {
 			return (RuntimeException) cause;
 		}
@@ -823,10 +823,8 @@ public final class Context implements AutoCloseable {
 		final long now = resolutionTime();
 		final Assignment assignment = exposeVariableAssignment(key, getVariableAssignment(key, false, now), now);
 		if (assignment != null) {
-			if (assignment.variables != null) {
-				if (assignment.variables.containsKey(key)) {
-					return assignment.variables.get(key);
-				}
+			if (assignment.variantVariables.variables.containsKey(key)) {
+				return assignment.variantVariables.variables.get(key);
 			}
 		}
 		return defaultValue;
@@ -875,10 +873,8 @@ public final class Context implements AutoCloseable {
 
 		final Assignment assignment = getVariableAssignment(key, true, resolutionTime());
 		if (assignment != null) {
-			if (assignment.variables != null) {
-				if (assignment.variables.containsKey(key)) {
-					return assignment.variables.get(key);
-				}
+			if (assignment.variantVariables.variables.containsKey(key)) {
+				return assignment.variantVariables.variables.get(key);
 			}
 		}
 		return defaultValue;
@@ -957,12 +953,12 @@ public final class Context implements AutoCloseable {
 		if (assignment == null) {
 			return null;
 		}
-		final Object value = assignment.variables.get(key);
+		final Object value = assignment.variantVariables.variables.get(key);
 		// Integers are parsed exactly already; only a Double can have lost the written value.
 		if (!(value instanceof Double) || (type == Number.class) || !Number.class.isAssignableFrom(type)) {
 			return value;
 		}
-		final Object exact = assignment.exactNumbers.get(key);
+		final Object exact = assignment.variantVariables.exactNumbers.get(key);
 		if (!(exact instanceof Number)) {
 			// The written value could not be decoded exactly: never validate the rounded Double in its place.
 			return Json.UNDECODABLE;
@@ -1040,9 +1036,10 @@ public final class Context implements AutoCloseable {
 				public void accept(ContextPayload data) {
 					Context.this.setData(data);
 					refreshing_.set(false);
+					final Runnable refreshed = Context.this.stageEvent(ContextEventLogger.EventType.Refresh, data);
 					newRefreshFuture.complete(null);
 
-					Context.this.logEvent(ContextEventLogger.EventType.Refresh, data);
+					refreshed.run();
 				}
 			}).exceptionally(new Function<Throwable, Void>() {
 				@Override
@@ -1122,15 +1119,24 @@ public final class Context implements AutoCloseable {
 		return closeCallerFuture(attempt);
 	}
 
+	// CLOSE is offered to the streams before the close future completes, so a continuation that closes the client
+	// cannot complete the client's stream without it; listeners still run after, and can wait on that future.
 	private void completeClose(final CompletableFuture<Void> attempt) {
 		closed_.set(true);
 		closing_.set(false);
+		final Runnable closed = stageEvent(ContextEventLogger.EventType.Close, null);
 		attempt.complete(null);
 
 		try {
-			logEvent(ContextEventLogger.EventType.Close, null);
+			closed.run();
 		} finally {
-			events_.closeStream();
+			try {
+				events_.closeStream();
+			} catch (final RuntimeException e) {
+				// The stream's terminal delivery could not be scheduled (a refusing executor): its subscribers miss
+				// onComplete, but the context is closed and the caller is not affected.
+				log.warn("ABsmartly event stream could not complete on close: {}", e.toString());
+			}
 		}
 	}
 
@@ -1249,6 +1255,9 @@ public final class Context implements AutoCloseable {
 
 					final CompletableFuture<Void> publishResult;
 					try {
+						// Encoded once: the PUT sends these bytes and PublishEvent.toJson() reports them, so a goal
+						// property that serializes differently on a second read cannot make the two disagree.
+						event.encoded = Json.encodeBytes(event);
 						publishResult = eventHandler_.publish(this, event);
 					} catch (final Throwable throwable) {
 						onPublishFailure.apply(throwable);
@@ -1760,8 +1769,7 @@ public final class Context implements AutoCloseable {
 		// taken (the override path, which never decides suppression from holdouts); the trigger
 		// falls back to a live resolution of `holdouts` in that case.
 		Assignment[] holdoutAssignments;
-		Map<String, Object> variables = Collections.emptyMap();
-		Map<String, Object> exactNumbers = Collections.emptyMap();
+		VariantVariables variantVariables = VariantVariables.EMPTY;
 		int attrsSeq;
 		volatile AttributesCheck attributesChecked;
 
@@ -2250,9 +2258,7 @@ public final class Context implements AutoCloseable {
 
 			if ((experiment != null) && (assignment.variant >= 0)
 					&& (assignment.variant < experiment.variants.length)) {
-				final VariantVariables variant = experiment.variants[assignment.variant];
-				assignment.variables = variant.variables;
-				assignment.exactNumbers = variant.exactNumbers;
+				assignment.variantVariables = experiment.variants[assignment.variant];
 			}
 
 			final Assignment reused = reuseExposedRuleAssignment(experiment, cached, assignment);
@@ -2744,10 +2750,8 @@ public final class Context implements AutoCloseable {
 		}
 	}
 
-	private void setDataFailed(Throwable exception) {
-		while ((exception instanceof CompletionException) && (exception.getCause() != null)) {
-			exception = exception.getCause();
-		}
+	private void setDataFailed(final Throwable failure) {
+		final Throwable exception = Futures.unwrap(failure);
 		try {
 			dataLock_.writeLock().lock();
 			index_ = new HashMap<String, ContextExperiment>();
@@ -2762,22 +2766,28 @@ public final class Context implements AutoCloseable {
 		}
 	}
 
-	// The raw hook runs first and may throw (the engine is written to tolerate that); typed listeners are isolated.
 	private void logEvent(ContextEventLogger.EventType event, @Nullable Object data) {
-		try {
-			if (eventLogger_ != null) {
-				eventLogger_.handleEvent(this, event, data);
-			}
-		} finally {
-			events_.dispatch(this, event, data);
-		}
+		stageEvent(event, data).run();
 	}
 
-	private void logError(Throwable error) {
-		while ((error instanceof CompletionException) && (error.getCause() != null)) {
-			error = error.getCause();
-		}
-		logEvent(ContextEventLogger.EventType.Error, error);
+	// Offers the typed event to the streams now and returns the rest of the delivery: the raw hook, which may throw
+	// (the engine is written to tolerate that), then the isolated typed listeners. A lifecycle event is staged before
+	// its future completes, so that a continuation closing the context or the client cannot drop it from a stream.
+	private Runnable stageEvent(final ContextEventLogger.EventType event, final @Nullable Object data) {
+		final Runnable listeners = events_.stage(this, event, data);
+		return () -> {
+			try {
+				if (eventLogger_ != null) {
+					eventLogger_.handleEvent(this, event, data);
+				}
+			} finally {
+				listeners.run();
+			}
+		};
+	}
+
+	private void logError(final Throwable error) {
+		logEvent(ContextEventLogger.EventType.Error, Futures.unwrap(error));
 	}
 
 	// Variables available to audience filters and assignment-rule conditions. The configured application and

@@ -1,5 +1,6 @@
 package com.absmartly.sdk;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -22,7 +23,6 @@ import com.absmartly.sdk.event.ReadyEvent;
 import com.absmartly.sdk.event.RefreshEvent;
 import com.absmartly.sdk.event.Subscription;
 import com.absmartly.sdk.internal.Clock;
-import com.absmartly.sdk.internal.Json;
 import com.absmartly.sdk.internal.json.ContextPayload;
 import com.absmartly.sdk.internal.json.ExposurePayload;
 import com.absmartly.sdk.internal.json.GoalAchievement;
@@ -74,27 +74,36 @@ final class EventDispatcher {
 		return !listeners_.isEmpty() || (stream_ != null) || ((parent_ != null) && parent_.hasReceivers());
 	}
 
-	void dispatch(final Context context, final ContextEventLogger.EventType type, final @Nullable Object data) {
+	/**
+	 * Offers the event to this scope's and the parent scopes' streams now, and returns the listener delivery to run
+	 * once the matching future has completed. A continuation of that future may close the context or the client, and
+	 * with it a stream; offering first keeps the event in every stream, while a listener can still wait on the future.
+	 */
+	Runnable stage(final Context context, final ContextEventLogger.EventType type, final @Nullable Object data) {
 		if (!hasReceivers()) {
-			return;
+			return () -> {};
 		}
-		deliver(toEvent(context, type, data));
+		final ContextEvent event = toEvent(context, type, data);
+		for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
+			final Object stream = scope.stream_;
+			if (stream != null) {
+				((EventStream) stream).submit(event);
+			}
+		}
+		return () -> {
+			for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
+				scope.notifyListeners(event);
+			}
+		};
 	}
 
-	private void deliver(final ContextEvent event) {
+	private void notifyListeners(final ContextEvent event) {
 		for (final EventListener listener : listeners_) {
 			try {
 				listener.onEvent(event);
 			} catch (final RuntimeException e) {
 				log.error("ABsmartly event listener threw on {}", event.type(), e);
 			}
-		}
-		final Object stream = stream_;
-		if (stream != null) {
-			((EventStream) stream).submit(event);
-		}
-		if (parent_ != null) {
-			parent_.deliver(event);
 		}
 	}
 
@@ -113,7 +122,7 @@ final class EventDispatcher {
 		case Publish: {
 			final PublishPayload payload = (PublishPayload) data;
 			return new PublishEvent(context, now, toExposures(payload.exposures), toGoals(payload.goals),
-					Json.encode(payload));
+					new String(payload.encoded, StandardCharsets.UTF_8));
 		}
 		case Close:
 			return new CloseEvent(context, now);

@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectWriter;
 
 import com.absmartly.sdk.DecodingException;
 import com.absmartly.sdk.internal.json.ContextPayload;
+import com.absmartly.sdk.internal.json.Experiment;
 
 /** The SDK's single Jackson configuration. Jackson is shaded, so none of its types leave the internal package. */
 public final class Json {
@@ -23,6 +24,13 @@ public final class Json {
 			final ContextPayload payload = CONTEXT_READER.readValue(bytes);
 			if (payload == null) {
 				throw new DecodingException("Context data is empty", null);
+			}
+			// A null experiments or holdouts list means none, as javascript-sdk reads it (data.experiments || []).
+			if (payload.experiments == null) {
+				payload.experiments = new Experiment[0];
+			}
+			if (payload.holdouts == null) {
+				payload.holdouts = new Experiment[0];
 			}
 			return payload;
 		} catch (IOException e) {

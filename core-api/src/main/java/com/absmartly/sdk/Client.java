@@ -6,7 +6,6 @@ import java.net.URLEncoder;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 
 import org.jspecify.annotations.Nullable;
@@ -14,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.absmartly.sdk.internal.AsyncExecutor;
+import com.absmartly.sdk.internal.Futures;
 import com.absmartly.sdk.internal.Json;
 import com.absmartly.sdk.internal.SdkVersion;
 import com.absmartly.sdk.internal.json.ContextPayload;
@@ -108,7 +108,7 @@ class Client implements AutoCloseable, ContextDataProvider, ContextEventHandler 
 	public CompletableFuture<Void> publish(final Context context, final PublishPayload event) {
 		final byte[] body;
 		try {
-			body = Json.encodeBytes(event);
+			body = (event.encoded != null) ? event.encoded : Json.encodeBytes(event);
 		} catch (final RuntimeException e) {
 			final CompletableFuture<Void> failed = new CompletableFuture<Void>();
 			failed.completeExceptionally(e);
@@ -148,10 +148,8 @@ class Client implements AutoCloseable, ContextDataProvider, ContextEventHandler 
 		return result;
 	}
 
-	private static ABsmartlyException transportFailure(final Transport.Request request, Throwable error) {
-		while ((error instanceof CompletionException) && (error.getCause() != null)) {
-			error = error.getCause();
-		}
+	private static ABsmartlyException transportFailure(final Transport.Request request, final Throwable failure) {
+		final Throwable error = Futures.unwrap(failure);
 		if (error instanceof ABsmartlyException) {
 			return (ABsmartlyException) error;
 		}

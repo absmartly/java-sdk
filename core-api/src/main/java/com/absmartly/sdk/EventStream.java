@@ -53,7 +53,6 @@ final class EventStream {
 					event.type(), rejected.toString());
 			return;
 		}
-		// offer() returns minus the number of drops.
 		if (lost < 0) {
 			droppedCount_.addAndGet(-lost);
 		}

@@ -3,6 +3,7 @@ package com.absmartly.sdk.internal.json;
 import java.util.Arrays;
 import java.util.Objects;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
@@ -15,6 +16,9 @@ public class PublishPayload {
 	public ExposurePayload[] exposures;
 	public GoalAchievement[] goals;
 	public AttributePayload[] attributes;
+	// The request body, encoded once by the context: the PUT sends it and PublishEvent reports it. Not part of equals.
+	@JsonIgnore
+	public transient byte[] encoded;
 
 	public PublishPayload() {}
 
