@@ -1611,6 +1611,87 @@ class ABsmartlyClientTest extends TestUtils {
 	}
 
 	@Test
+	void closingFromTheRefreshContinuationKeepsRefreshInTheStream() throws InterruptedException {
+		final AtomicInteger gets = new AtomicInteger();
+		final CompletableFuture<Transport.Response> refreshed = new CompletableFuture<>();
+		final ABsmartlyClient client = client(new FakeTransport(request -> {
+			if ("GET".equals(request.method()) && (gets.incrementAndGet() > 1)) {
+				return refreshed;
+			}
+			return CompletableFuture.completedFuture(
+					new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
+		}));
+		final Context context = client.context(SESSION);
+		final Recorder recorder = new Recorder();
+		context.events().subscribe(recorder);
+		final CompletableFuture<Void> closed = context.refreshAsync().thenAccept(ignored -> context.close());
+		refreshed.complete(new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
+		closed.join();
+
+		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		assertEquals(List.of(ContextEvent.Type.REFRESH, ContextEvent.Type.CLOSE), recorder.types);
+	}
+
+	@Test
+	void closingFromAFailedRefreshContinuationKeepsTheErrorInTheStream() throws InterruptedException {
+		final AtomicInteger gets = new AtomicInteger();
+		final CompletableFuture<Transport.Response> refreshed = new CompletableFuture<>();
+		final ABsmartlyClient client = client(new FakeTransport(request -> {
+			if ("GET".equals(request.method()) && (gets.incrementAndGet() > 1)) {
+				return refreshed;
+			}
+			return CompletableFuture.completedFuture(
+					new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
+		}));
+		final Context context = client.context(SESSION);
+		final Recorder recorder = new Recorder();
+		context.events().subscribe(recorder);
+		final Recorder clientRecorder = new Recorder();
+		client.events().subscribe(clientRecorder);
+		final CompletableFuture<Void> closed = context.refreshAsync().handle((ignored, error) -> {
+			context.close();
+			return null;
+		});
+		refreshed.complete(new Transport.Response(500, "Internal Server Error", null));
+		closed.join();
+
+		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		assertEquals(List.of(ContextEvent.Type.ERROR, ContextEvent.Type.CLOSE), recorder.types);
+		awaitStreamed(clientRecorder.types, 2);
+		assertEquals(List.of(ContextEvent.Type.ERROR, ContextEvent.Type.CLOSE), clientRecorder.types);
+	}
+
+	@Test
+	void closingFromAFailedReadyContinuationKeepsTheErrorInTheStream() throws InterruptedException {
+		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
+		final ABsmartlyClient client = client(new FakeTransport(request -> get));
+		final Context context = client.newContext(SESSION);
+		final Recorder recorder = new Recorder();
+		context.events().subscribe(recorder);
+		final CompletableFuture<Void> closed = context.readyAsync().handle((ignored, error) -> {
+			context.close();
+			return null;
+		});
+		get.complete(new Transport.Response(500, "Internal Server Error", null));
+		closed.join();
+
+		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		assertEquals(List.of(ContextEvent.Type.ERROR, ContextEvent.Type.CLOSE), recorder.types);
+	}
+
+	@Test
+	void anInvalidApiKeyNeverReachesTheLoadError() {
+		final ABsmartlyClient client = ABsmartlyClient.builder().endpoint(URI.create("http://127.0.0.1:9/v1"))
+				.apiKey("\ufeffsynthetic-secret-key").application("website").environment("production").build();
+		closeables.add(client);
+		final ContextLoadException error = assertThrows(ContextLoadException.class, () -> client.context(SESSION));
+		final java.io.StringWriter trace = new java.io.StringWriter();
+		error.printStackTrace(new java.io.PrintWriter(trace));
+		assertFalse(trace.toString().contains("synthetic-secret-key"), trace.toString());
+		assertTrue(trace.toString().contains("Invalid HTTP request header 'X-API-Key'"), trace.toString());
+	}
+
+	@Test
 	void aListenerCanStillWaitOnTheFutureItsEventFollows() {
 		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
 		final ABsmartlyClient client = client(new FakeTransport(request -> get));

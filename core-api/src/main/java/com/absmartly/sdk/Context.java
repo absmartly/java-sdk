@@ -1045,9 +1045,11 @@ public final class Context implements AutoCloseable {
 				@Override
 				public Void apply(Throwable exception) {
 					refreshing_.set(false);
+					final Runnable error = Context.this.stageEvent(ContextEventLogger.EventType.Error,
+							Futures.unwrap(exception));
 					newRefreshFuture.completeExceptionally(exception);
 
-					Context.this.logError(exception);
+					error.run();
 					return null;
 				}
 			});

@@ -1013,6 +1013,25 @@ class JdkHttpTransportTest {
 		assertNotNull(transport);
 	}
 
+	// On JDK 21 and later close also shuts the HTTP client down (testJdk25 checks it on JDK 25); before that the JDK
+	// has no shutdown and dropping the reference is all close can do.
+	@Test
+	void closeShutsTheHttpClientDownWhereTheJdkCan() throws Exception {
+		final java.lang.reflect.Method isTerminated;
+		try {
+			isTerminated = HttpClient.class.getMethod("isTerminated");
+		} catch (final NoSuchMethodException e) {
+			assertTrue(Runtime.version().feature() < 21);
+			return;
+		}
+		final JdkHttpTransport transport = JdkHttpTransport.create();
+		final HttpClient client = transport.httpClient();
+		transport.close();
+		assertTrue((Boolean) HttpClient.class.getMethod("awaitTermination", Duration.class).invoke(client,
+				Duration.ofSeconds(5)));
+		assertTrue((Boolean) isTerminated.invoke(client));
+	}
+
 	@Test
 	void rejectedRetrySchedulingFailsTheRequest() {
 		failFirst = 1;

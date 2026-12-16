@@ -94,6 +94,15 @@ support window.
   `peekVariable` reads follow the same rule.
 - Concurrent first `treatment` or `variableValue` calls for the same experiment record one exposure (1.10.0).
 
+### Changed from 1.x (not breaking)
+
+- Context data with `"experiments": null` or `"holdouts": null` loads as no experiments or holdouts, as javascript-sdk
+  reads it. 1.x failed such a context (`FAILED`, with a `NullPointerException` as its error).
+- `PublishEvent.toJson()` is the exact body the publish sent: it is encoded once, so a goal property that serializes
+  differently on a second read can no longer make the event disagree with the request, or suppress the event.
+- `ReadyEvent`, `RefreshEvent`, `CloseEvent` and the load or refresh `ErrorEvent` reach the event streams before their
+  future completes (see the README's Events section); listeners still run after it, as in 1.x.
+
 ## 1.10.2 (2026-12-14)
 
 ### Added

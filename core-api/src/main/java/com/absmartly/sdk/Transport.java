@@ -21,7 +21,11 @@ import org.jspecify.annotations.Nullable;
 public interface Transport extends AutoCloseable {
 	CompletableFuture<Response> send(Request request);
 
-	/** Releases the transport's resources. Called by {@link ABsmartlyClient#close()}. The default does nothing. */
+	/**
+	 * Releases the transport's resources. {@link ABsmartlyClient#close()} calls it only on the transport the client
+	 * created itself, never on one passed to {@link ABsmartlyClient.Builder#transport(Transport)}. The default does
+	 * nothing.
+	 */
 	@Override
 	default void close() {}
 

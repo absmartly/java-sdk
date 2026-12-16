@@ -23,7 +23,8 @@ import com.fasterxml.jackson.databind.util.TokenBuffer;
  * the same payloads. The allow-list is the exception: an unreadable one admits no cluster (see
  * {@link ForStringArray}). Values of the right shape are read as Jackson reads them by default.
  * <p>
- * Public so that the README's ProGuard rule keeps it; uses only Jackson 2.12 API, as the 1.9.0 decoder did.
+ * Public because Jackson instantiates it by reflection (the jar's R8/ProGuard rules keep it); uses only Jackson 2.12
+ * API, as the 1.9.0 decoder did.
  */
 public abstract class SwitchbackFieldDeserializer<T> extends JsonDeserializer<T> {
 	private static final Logger log = LoggerFactory.getLogger(SwitchbackFieldDeserializer.class);

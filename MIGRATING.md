@@ -28,7 +28,9 @@ models moved, so those rules no longer match anything. Keep the fields of your o
 
 | 1.x | 2.0 |
 |---|---|
-| `ABSmartly.builder().endpoint(String)...build()` | `ABsmartlyClient.builder().endpoint(URI)...build()` |
+| `ABSmartly.builder().endpoint(String)...build()` | `ABsmartlyClient.builder().endpoint(URI)...build()`; a missing setting throws `IllegalArgumentException` with `Missing Endpoint configuration` (and `APIKey`, `Application`, `Environment`), where `ABSmartly.builder()` said `endpoint is required` |
+| `ABSmartly.Builder.eventLogger(logger)` | `ABsmartlyClient.Builder.eventListener(listener)` is not offered: call `client.onEvent(listener)` after `build()` (see [Events](#events)) |
+| `Client.getApplication()` / `getEnvironment()` (on the 1.x `Client` you built) | `client.application()` / `client.environment()` |
 | `ClientConfig.create().setEndpoint(e).setAPIKey(k).setApplication(a).setEnvironment(env)` | `ABsmartlyClient.builder().endpoint(URI.create(e)).apiKey(k).application(a).environment(env)` |
 | `ClientConfig.setApplicationVersion(v)` | `Builder.applicationVersion(v)` |
 | `ClientConfig.createFromProperties(props, prefix)` | removed: read the properties yourself and call the builder |
@@ -79,7 +81,7 @@ ABsmartlyClient client = ABsmartlyClient.builder()
 | `.setOverride(e, v)` / `.setOverrides(map)` | `.override(e, v)` / `.overrides(map)` |
 | `.setCustomAssignment(e, v)` / `.setCustomAssignments(map)` | `.customAssignment(e, v)` / `.customAssignments(map)` |
 | `.setPublishDelay(long ms)` (-1 off) | `.publishDelay(Duration)` (negative off) |
-| `.setRefreshInterval(long ms)` | `.refreshInterval(Duration)` |
+| `.setRefreshInterval(long ms)` (0 or negative off) | `.refreshInterval(Duration)` (zero off; a negative duration throws `IllegalArgumentException`) |
 | `.setIncludeSystemAttributes(b)` | `.includeSystemAttributes(b)` |
 | `.setEventLogger(logger)` | `.eventListener(listener)` |
 | `config.getUnit(...)`, `getAttributes()`... | `options.units()`, `options.attributes()`... |

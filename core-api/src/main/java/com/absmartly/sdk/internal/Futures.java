@@ -4,7 +4,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
 /**
- * Creates the futures the SDK hands out. core-api-java6 replaces this class with one that returns SdkFutures.
+ * Creates the futures the SDK hands out, and unwraps their failures.
  */
 public final class Futures {
 	private Futures() {}

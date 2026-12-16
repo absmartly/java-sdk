@@ -514,7 +514,10 @@ public final class JdkHttpTransport implements Transport {
 			return this;
 		}
 
-		/** The executor that runs the HTTP client's callbacks (default: the HTTP client's own). */
+		/**
+		 * The executor that runs the HTTP client's own tasks and this transport's callbacks (default: the HTTP client's
+		 * own executor for its tasks, and the SDK's shared daemon pool for the callbacks).
+		 */
 		public Builder executor(final Executor executor) {
 			executor_ = executor;
 			return this;

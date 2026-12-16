@@ -334,6 +334,13 @@ is logged and ignored. For reactive code, `client.events()` and `context.events(
 `java.util.concurrent.Flow.Publisher<ContextEvent>` that delivers asynchronously and completes when the client or
 context closes (Android API 30+; use `onEvent` below that).
 
+`ReadyEvent`, `RefreshEvent`, `CloseEvent` and the `ErrorEvent` of a failed load or refresh go to the streams before
+the matching future (`readyAsync()`, `refreshAsync()`, `closeAsync()`) completes, so a continuation that closes the
+context or the client never drops them from a stream. Listeners get them after the future completes, as in 1.x, so a
+listener may wait on that future; an event caused by such a continuation, for example an exposure from
+`readyAsync().thenAccept(c -> c.treatment("exp"))`, can therefore reach a listener before the `ReadyEvent`, but a
+stream after it.
+
 ### Errors
 
 Everything the SDK throws for its own failures extends the unchecked `ABsmartlyException`:
