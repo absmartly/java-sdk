@@ -1549,6 +1549,15 @@ class ABsmartlyClientTest extends TestUtils {
 	}
 
 	static final class Recorder implements Flow.Subscriber<ContextEvent> {
+		Recorder() {
+			this(false);
+		}
+
+		Recorder(final boolean ignoreLateReady) {
+			this.ignoreLateReady = ignoreLateReady;
+		}
+
+		private final boolean ignoreLateReady;
 		final List<ContextEvent.Type> types = Collections.synchronizedList(new ArrayList<>());
 		final CountDownLatch completed = new CountDownLatch(1);
 
@@ -1559,7 +1568,11 @@ class ABsmartlyClientTest extends TestUtils {
 
 		@Override
 		public void onNext(final ContextEvent item) {
-			types.add(item.type());
+			// READY is delivered after the ready future completes, so it can reach a subscriber attached right after
+			// client.context() returned; tests that need it wait on newContext() instead.
+			if (!ignoreLateReady || (item.type() != ContextEvent.Type.READY)) {
+				types.add(item.type());
+			}
 		}
 
 		@Override
@@ -1593,20 +1606,24 @@ class ABsmartlyClientTest extends TestUtils {
 		final ABsmartlyClient client = client(new FakeTransport(request -> "PUT".equals(request.method()) ? put
 				: CompletableFuture.completedFuture(
 						new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)))));
-		final Context context = client.context(SESSION);
 		final Recorder recorder = new Recorder();
 		client.events().subscribe(recorder);
 		final List<ContextEvent.Type> listened = Collections.synchronizedList(new ArrayList<>());
 		client.onEvent(event -> listened.add(event.type()));
+		final Context context = client.context(SESSION);
+		// READY is delivered after context() returns; wait for it so the assertions below see a settled order.
+		awaitStreamed(recorder.types, 1);
+		awaitStreamed(listened, 1);
 		context.track("goal");
 		final CompletableFuture<Void> closed = context.closeAsync().thenRun(client::close);
 		put.complete(new Transport.Response(200, "OK", new byte[0]));
 		closed.join();
 
 		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
-		assertEquals(List.of(ContextEvent.Type.GOAL, ContextEvent.Type.PUBLISH, ContextEvent.Type.CLOSE),
-				recorder.types);
-		assertEquals(List.of(ContextEvent.Type.GOAL, ContextEvent.Type.PUBLISH, ContextEvent.Type.CLOSE), listened);
+		final List<ContextEvent.Type> expected = List.of(ContextEvent.Type.READY, ContextEvent.Type.GOAL,
+				ContextEvent.Type.PUBLISH, ContextEvent.Type.CLOSE);
+		assertEquals(expected, recorder.types);
+		assertEquals(expected, listened);
 	}
 
 	@Test
@@ -1621,7 +1638,7 @@ class ABsmartlyClientTest extends TestUtils {
 					new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
 		}));
 		final Context context = client.context(SESSION);
-		final Recorder recorder = new Recorder();
+		final Recorder recorder = new Recorder(true);
 		context.events().subscribe(recorder);
 		final CompletableFuture<Void> closed = context.refreshAsync().thenAccept(ignored -> context.close());
 		refreshed.complete(new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
@@ -1643,9 +1660,9 @@ class ABsmartlyClientTest extends TestUtils {
 					new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
 		}));
 		final Context context = client.context(SESSION);
-		final Recorder recorder = new Recorder();
+		final Recorder recorder = new Recorder(true);
 		context.events().subscribe(recorder);
-		final Recorder clientRecorder = new Recorder();
+		final Recorder clientRecorder = new Recorder(true);
 		client.events().subscribe(clientRecorder);
 		final CompletableFuture<Void> closed = context.refreshAsync().handle((ignored, error) -> {
 			context.close();
@@ -1841,7 +1858,7 @@ class ABsmartlyClientTest extends TestUtils {
 					.application("a").environment("e").transport(transport).executor(executor).build();
 			closeables.add(client);
 			final Context context = client.context(SESSION);
-			final Recorder recorder = new Recorder();
+			final Recorder recorder = new Recorder(true);
 			context.events().subscribe(recorder);
 			// CLOSE is delivered to the subscriber; once its delivery task is idle, the executor refuses, so only the
 			// stream's completion cannot be scheduled.
