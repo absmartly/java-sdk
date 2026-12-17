@@ -21,7 +21,15 @@ support window.
   `variableKeys`, `pendingEventCount`, `data`. Collections are unmodifiable snapshots.
 - `ContextEventLogger` is replaced by typed events (`ReadyEvent`, `RefreshEvent`, `ExposureEvent`, `GoalEvent`,
   `PublishEvent`, `CloseEvent`, `ErrorEvent`) through `onEvent(listener)` on the client or a context, and
-  `events()` as a `java.util.concurrent.Flow.Publisher`.
+  `events()` as a `java.util.concurrent.Flow.Publisher`. The contract:
+  - Listeners are called synchronously, on the thread that raised the event, as 1.x called `ContextEventLogger` and
+    as javascript-sdk calls its event logger; a slow listener slows that call. READY, REFRESH, ERROR and CLOSE are
+    raised after their future completes, so a listener may wait on it.
+  - Streams are best effort and asynchronous: a subscriber receives only events raised after it subscribes. When the
+    context or the client closes, its stream admits no new event (from any context), delivers what it admitted, then
+    calls `onComplete`.
+  - `close()` and `closeAsync()` never wait for stream delivery; `close()` called from a listener or subscriber starts
+    the close and returns, so it cannot deadlock.
 - Unchecked `ABsmartlyException` hierarchy (`ContextNotReadyException`, `ContextClosedException`,
   `ContextLoadException`, `UnitAlreadySetException`, `HttpStatusException`, `TransportException`,
   `RequestTimeoutException`, `DecodingException`). Blocking methods throw the cause, never `CompletionException`.
@@ -61,6 +69,12 @@ support window.
 ### Added
 
 - Switchback serving (cluster-defined switchbacks, see [SWITCHBACK.md](SWITCHBACK.md)), as in 1.10.0, and holdouts.
+- `track(goal, Object)` and `setAttributes(Object)` take any object of yours (a POJO, or on Java 16+ a record),
+  serialized by the shaded Jackson (2.13) into exactly the JSON the equivalent `Map` gives. A value that does not map
+  to a JSON object throws `IllegalArgumentException`. The SDK stays compiled for Java 11; CI runs a records test on
+  JDK 17 and 21.
+- `setUnit`, `setUnits`, `setAttribute`, `setAttributes`, `setOverride`, `setOverrides`, `setCustomAssignment` and
+  `setCustomAssignments` return the context, for chaining.
 - Typed variables: `variable(key, default)` typed by the default, `variable(key, Class, default)` mapping JSON objects
   to your class, and `peekVariable` twins.
 - `clearOverride`, `clearCustomAssignment`, `overrides()`, `customAssignments()`, `track(goal)`.
@@ -100,9 +114,6 @@ support window.
   reads it. 1.x failed such a context (`FAILED`, with a `NullPointerException` as its error).
 - `PublishEvent.toJson()` is the exact body the publish sent: it is encoded once, so a goal property that serializes
   differently on a second read can no longer make the event disagree with the request, or suppress the event.
-- A continuation of `readyAsync()`, `refreshAsync()` or `closeAsync()` that closes the context or the client does not
-  complete an event stream before the matching `ReadyEvent`, `RefreshEvent`, `ErrorEvent` or `CloseEvent` reaches it
-  (see the README's Events section). As in 1.x, those events are delivered after their future completes.
 
 ## 1.10.2 (2026-12-14)
 

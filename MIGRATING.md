@@ -168,18 +168,18 @@ behaviour.
 
 | 1.x | 2.0 |
 |---|---|
-| `setUnit(t, uid)` / `setUnits(map)` | same |
+| `setUnit(t, uid)` / `setUnits(map)` | same, and they return the context for chaining |
 | `getUnit(t)` | `unit(t)` |
 | `getUnitValue(t)` | `unitValue(t)` |
 | `getUnits()` | `units()` (unmodifiable) |
 | `getUnitValues()` | `unitValues()` (unmodifiable) |
-| `setAttribute(n, v)` / `setAttributes(map)` | same (`setAttributes` takes `Map<String, ?>`); a map or list value is copied when set; a value that is your own object is serialized without your Jackson annotations (see below) |
+| `setAttribute(n, v)` / `setAttributes(map)` | same, returning the context (`setAttributes` takes `Map<String, ?>`, or any object whose properties become attributes); a map or list value is copied when set; a value that is your own object is serialized without your Jackson annotations (see below) |
 | `getAttribute(n)` | `attribute(n)` |
 | `getAttributes()` | `attributes()` (unmodifiable) |
-| `setOverride(e, v)` / `setOverrides(map)` | same |
+| `setOverride(e, v)` / `setOverrides(map)` | same, returning the context |
 | `getOverride(e)` | `override(e)` |
 | (none) | `overrides()`, `clearOverride(e)` |
-| `setCustomAssignment(e, v)` / `setCustomAssignments(map)` | same |
+| `setCustomAssignment(e, v)` / `setCustomAssignments(map)` | same, returning the context |
 | `getCustomAssignment(e)` | `customAssignment(e)` |
 | (none) | `customAssignments()`, `clearCustomAssignment(e)` |
 
@@ -205,7 +205,7 @@ Strings, numbers, booleans, maps, lists, sets, arrays, `BigDecimal`, `UUID` and 
 
 | 1.x | 2.0 |
 |---|---|
-| `track(goal, Map<String, Object>)` | `track(goal, Map<String, ?>)`, or `track(goal)` |
+| `track(goal, Map<String, Object>)` | `track(goal, Map<String, ?>)`, `track(goal, Object)` (a POJO or record, published as the equivalent map), or `track(goal)` |
 | `publish()` / `publishAsync()` | same |
 | `refresh()` / `refreshAsync()` | same |
 | `close()` / `closeAsync()` | same |

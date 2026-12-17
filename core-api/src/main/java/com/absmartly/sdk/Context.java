@@ -139,13 +139,12 @@ public final class Context implements AutoCloseable {
 				@Override
 				public void accept(ContextPayload data) {
 					Context.this.setData(data);
-					final Runnable ready = Context.this.stageEvent(ContextEventLogger.EventType.Ready, data);
 					final CompletableFuture<Void> rf = readyFuture_.getAndSet(COMPLETED_VOID_FUTURE);
 					if (rf != null) {
 						rf.complete(null);
 					}
 
-					ready.run();
+					Context.this.logEvent(ContextEventLogger.EventType.Ready, data);
 
 					if (Context.this.pendingEventCount() > 0) {
 						Context.this.setTimeout();
@@ -155,14 +154,12 @@ public final class Context implements AutoCloseable {
 				@Override
 				public Void apply(Throwable exception) {
 					Context.this.setDataFailed(exception);
-					final Runnable error = Context.this.stageEvent(ContextEventLogger.EventType.Error,
-							Futures.unwrap(exception));
 					final CompletableFuture<Void> rf = readyFuture_.getAndSet(COMPLETED_VOID_FUTURE);
 					if (rf != null) {
 						rf.complete(null);
 					}
 
-					error.run();
+					Context.this.logError(exception);
 
 					return null;
 				}
@@ -260,17 +257,20 @@ public final class Context implements AutoCloseable {
 	}
 
 	/**
-	 * Adds a listener for this context's events. The client's listeners receive them too. Close the returned
-	 * subscription to remove the listener.
+	 * Adds a listener for this context's events; the client's listeners receive them too, after this context's.
+	 * Listeners are called synchronously, on the thread that raised the event, as 1.x called its ContextEventLogger:
+	 * READY, REFRESH, ERROR and CLOSE after the matching future completes, so a listener may wait on it. A slow
+	 * listener slows the call that raised the event. Close the returned subscription to remove the listener.
 	 */
 	public Subscription onEvent(final EventListener listener) {
 		return events_.addListener(listener);
 	}
 
 	/**
-	 * This context's events as a {@link java.util.concurrent.Flow.Publisher}, delivered asynchronously on the SDK's
-	 * executor and completed when the context closes. Needs Android API 30+; use {@link #onEvent(EventListener)}
-	 * below that.
+	 * This context's events as a {@link java.util.concurrent.Flow.Publisher}: best effort, delivered asynchronously on
+	 * the client's executor. A subscriber receives only the events raised after it subscribes. Once the context closes
+	 * (after its CLOSE event) the stream admits no new event, delivers the ones it admitted before, then calls
+	 * onComplete. Needs Android API 30+; use {@link #onEvent(EventListener)} below that.
 	 */
 	public java.util.concurrent.Flow.Publisher<ContextEvent> events() {
 		return events_.stream();
@@ -367,9 +367,10 @@ public final class Context implements AutoCloseable {
 		}
 	}
 
-	/** Forces a variant of an experiment, for QA. The exposure is flagged {@code overridden}. */
-	public void setOverride(final String experimentName, final int variant) {
+	/** Forces a variant of an experiment, for QA. The exposure is flagged {@code overridden}. Returns this context. */
+	public Context setOverride(final String experimentName, final int variant) {
 		Concurrency.putRW(contextLock_, overrides_, experimentName, variant);
+		return this;
 	}
 
 	/** Removes an override; the experiment is assigned normally again. */
@@ -386,19 +387,23 @@ public final class Context implements AutoCloseable {
 		return Concurrency.snapshotRW(contextLock_, overrides_);
 	}
 
-	public void setOverrides(final Map<String, Integer> overrides) {
+	/** Sets every override in the map. Returns this context. */
+	public Context setOverrides(final Map<String, Integer> overrides) {
 		for (Map.Entry<String, Integer> entry : overrides.entrySet()) {
-			String key = entry.getKey();
-			Integer value = entry.getValue();
-			setOverride(key, value);
+			setOverride(entry.getKey(), entry.getValue());
 		}
+		return this;
 	}
 
-	/** Assigns a variant of an experiment by your own logic. The exposure is flagged {@code custom}. */
-	public void setCustomAssignment(final String experimentName, final int variant) {
+	/**
+	 * Assigns a variant of an experiment by your own logic. The exposure is flagged {@code custom}. Returns this
+	 * context.
+	 */
+	public Context setCustomAssignment(final String experimentName, final int variant) {
 		checkNotClosed();
 
 		Concurrency.putRW(contextLock_, cassignments_, experimentName, variant);
+		return this;
 	}
 
 	/** Removes a custom assignment. */
@@ -417,12 +422,12 @@ public final class Context implements AutoCloseable {
 		return Concurrency.snapshotRW(contextLock_, cassignments_);
 	}
 
-	public void setCustomAssignments(final Map<String, Integer> customAssignments) {
+	/** Sets every custom assignment in the map. Returns this context. */
+	public Context setCustomAssignments(final Map<String, Integer> customAssignments) {
 		for (Map.Entry<String, Integer> entry : customAssignments.entrySet()) {
-			String key = entry.getKey();
-			Integer value = entry.getValue();
-			setCustomAssignment(key, value);
+			setCustomAssignment(entry.getKey(), entry.getValue());
 		}
+		return this;
 	}
 
 	/** A unit's UID in its canonical string form (the form that is hashed), or null if it is not set. */
@@ -444,15 +449,17 @@ public final class Context implements AutoCloseable {
 
 	/**
 	 * Sets a unit. Throws {@link IllegalArgumentException} if the UID is blank and {@link UnitAlreadySetException} if
-	 * the unit already has a different UID.
+	 * the unit already has a different UID. Returns this context.
 	 */
-	public void setUnit(final String unitType, final String uid) {
+	public Context setUnit(final String unitType, final String uid) {
 		putUnit(unitType, uid);
+		return this;
 	}
 
-	/** Sets a numeric unit; it is hashed and published in its canonical string form. */
-	public void setUnit(final String unitType, final Number uid) {
+	/** Sets a numeric unit; it is hashed and published in its canonical string form. Returns this context. */
+	public Context setUnit(final String unitType, final Number uid) {
 		putUnit(unitType, uid);
+		return this;
 	}
 
 	private void putUnit(final String unitType, final @Nullable Object value) {
@@ -588,10 +595,12 @@ public final class Context implements AutoCloseable {
 		return Concurrency.snapshotRW(contextLock_, units_);
 	}
 
-	public void setUnits(final Map<String, ?> units) {
+	/** Sets every unit in the map (a String or Number UID each). Returns this context. */
+	public Context setUnits(final Map<String, ?> units) {
 		for (Map.Entry<String, ?> entry : units.entrySet()) {
 			putUnit(entry.getKey(), entry.getValue());
 		}
+		return this;
 	}
 
 	/** The latest value set for an attribute, or null if it was never set (or set to null). */
@@ -612,12 +621,14 @@ public final class Context implements AutoCloseable {
 		}
 	}
 
-	public void setAttribute(final String name, @Nullable final Object value) {
+	/** Sets an attribute for audiences and assignment rules; it is also published. Returns this context. */
+	public Context setAttribute(final String name, @Nullable final Object value) {
 		checkNotClosed();
 
 		Concurrency.addRW(contextLock_, attributes_, new AttributePayload(name,
 				com.absmartly.sdk.internal.JsonValues.snapshotValue(value), clock_.millis()));
 		attrsSeq_.incrementAndGet();
+		return this;
 	}
 
 	/** The latest value of every attribute, as an unmodifiable snapshot. */
@@ -635,10 +646,22 @@ public final class Context implements AutoCloseable {
 		}
 	}
 
-	public void setAttributes(final Map<String, ?> attributes) {
+	/** Sets every attribute in the map. Returns this context. */
+	public Context setAttributes(final Map<String, ?> attributes) {
 		for (Map.Entry<String, ?> entry : attributes.entrySet()) {
 			setAttribute(entry.getKey(), entry.getValue());
 		}
+		return this;
+	}
+
+	/**
+	 * Sets the attributes of an object of your own (a POJO, or on Java 16+ a record): each property becomes an
+	 * attribute with exactly the value the equivalent {@code Map} would give, as the SDK's JSON mapping reads it
+	 * (public fields and getters, or record components). A {@code Map} is used as it is. Throws
+	 * {@link IllegalArgumentException} if the object does not map to a JSON object. Returns this context.
+	 */
+	public Context setAttributes(final Object attributes) {
+		return setAttributes(Json.toObject(attributes, "Attributes must be of type object."));
 	}
 
 	/**
@@ -973,7 +996,18 @@ public final class Context implements AutoCloseable {
 
 	/** Queues a goal achievement without properties. */
 	public void track(final String goalName) {
-		track(goalName, null);
+		track(goalName, (Map<String, ?>) null);
+	}
+
+	/**
+	 * Queues a goal achievement with the properties of an object of your own (a POJO, or on Java 16+ a record),
+	 * published as exactly the JSON the equivalent {@code Map} gives. A {@code Map} or null is used as it is. Throws
+	 * {@link IllegalArgumentException} ("Goal 'name' properties must be of type object.", as javascript-sdk) if the
+	 * object does not map to a JSON object, for example a String, number or list.
+	 */
+	public void track(final String goalName, final @Nullable Object properties) {
+		track(goalName, (properties == null) ? null
+				: Json.toObject(properties, "Goal '" + goalName + "' properties must be of type object."));
 	}
 
 	/** Queues a goal achievement. The properties are copied. */
@@ -1036,20 +1070,17 @@ public final class Context implements AutoCloseable {
 				public void accept(ContextPayload data) {
 					Context.this.setData(data);
 					refreshing_.set(false);
-					final Runnable refreshed = Context.this.stageEvent(ContextEventLogger.EventType.Refresh, data);
 					newRefreshFuture.complete(null);
 
-					refreshed.run();
+					Context.this.logEvent(ContextEventLogger.EventType.Refresh, data);
 				}
 			}).exceptionally(new Function<Throwable, Void>() {
 				@Override
 				public Void apply(Throwable exception) {
 					refreshing_.set(false);
-					final Runnable error = Context.this.stageEvent(ContextEventLogger.EventType.Error,
-							Futures.unwrap(exception));
 					newRefreshFuture.completeExceptionally(exception);
 
-					error.run();
+					Context.this.logError(exception);
 					return null;
 				}
 			});
@@ -1124,11 +1155,10 @@ public final class Context implements AutoCloseable {
 	private void completeClose(final CompletableFuture<Void> attempt) {
 		closed_.set(true);
 		closing_.set(false);
-		final Runnable closed = stageEvent(ContextEventLogger.EventType.Close, null);
 		attempt.complete(null);
 
 		try {
-			closed.run();
+			logEvent(ContextEventLogger.EventType.Close, null);
 		} finally {
 			events_.closeStream();
 		}
@@ -1140,10 +1170,17 @@ public final class Context implements AutoCloseable {
 		return attempt.thenApply(ignored -> null);
 	}
 
-	/** The blocking form of {@link #closeAsync()}, for try-with-resources. */
+	/**
+	 * The blocking form of {@link #closeAsync()}, for try-with-resources. Called from inside an event listener or a
+	 * stream subscriber, it starts the close and returns without waiting for it, so it can never wait on the callback
+	 * it was called from (use {@link #closeAsync()} there to learn the outcome).
+	 */
 	@Override
 	public void close() {
-		join(closeAsync());
+		final CompletableFuture<Void> closing = closeAsync();
+		if (!EventDispatcher.inCallback()) {
+			join(closing);
+		}
 	}
 
 	private CompletableFuture<Void> flush() {
@@ -2769,22 +2806,6 @@ public final class Context implements AutoCloseable {
 		} finally {
 			events_.dispatch(this, event, data);
 		}
-	}
-
-	// A lifecycle event is staged before its future completes and delivered, like logEvent, after it: a continuation
-	// that closes the context or the client in between cannot complete a stream without the event (see
-	// EventDispatcher.stage).
-	private Runnable stageEvent(final ContextEventLogger.EventType event, final @Nullable Object data) {
-		final Runnable typed = events_.stage(this, event, data);
-		return () -> {
-			try {
-				if (eventLogger_ != null) {
-					eventLogger_.handleEvent(this, event, data);
-				}
-			} finally {
-				typed.run();
-			}
-		};
 	}
 
 	private void logError(final Throwable error) {

@@ -28,7 +28,57 @@ final class EventStream {
 	}
 
 	Flow.Publisher<ContextEvent> publisher() {
-		return publisher_;
+		return subscriber -> publisher_.subscribe(new CallbackSubscriber(subscriber));
+	}
+
+	// Marks the subscriber's callbacks as SDK callbacks, so a close() called from one never waits on delivery (see
+	// EventDispatcher.inCallback).
+	private static final class CallbackSubscriber implements Flow.Subscriber<ContextEvent> {
+		CallbackSubscriber(final Flow.Subscriber<? super ContextEvent> subscriber) {
+			subscriber_ = subscriber;
+		}
+
+		@Override
+		public void onSubscribe(final Flow.Subscription subscription) {
+			EventDispatcher.enterCallback();
+			try {
+				subscriber_.onSubscribe(subscription);
+			} finally {
+				EventDispatcher.exitCallback();
+			}
+		}
+
+		@Override
+		public void onNext(final ContextEvent item) {
+			EventDispatcher.enterCallback();
+			try {
+				subscriber_.onNext(item);
+			} finally {
+				EventDispatcher.exitCallback();
+			}
+		}
+
+		@Override
+		public void onError(final Throwable throwable) {
+			EventDispatcher.enterCallback();
+			try {
+				subscriber_.onError(throwable);
+			} finally {
+				EventDispatcher.exitCallback();
+			}
+		}
+
+		@Override
+		public void onComplete() {
+			EventDispatcher.enterCallback();
+			try {
+				subscriber_.onComplete();
+			} finally {
+				EventDispatcher.exitCallback();
+			}
+		}
+
+		private final Flow.Subscriber<? super ContextEvent> subscriber_;
 	}
 
 	// The stream can close between the check and the offer (the owner closing on another thread), when offer throws

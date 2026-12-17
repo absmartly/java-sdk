@@ -236,3 +236,42 @@ tasks.register("testJdk25", Test) {
 if (!project.hasProperty("skipJdk25")) {
 	check.dependsOn "testJdk25"
 }
+
+
+// Records (Java 16+) passed to track(String, Object) and setAttributes(Object): the SDK is compiled for Java 11, so this
+// test source set is compiled at release 17 and runs on JDK 17 and 21 (CI's records job), against the shaded jar, so
+// it exercises the relocated Jackson that applications get.
+sourceSets {
+	records {
+		java.srcDir "src/records/java"
+		compileClasspath += files(shadowJar.archiveFile) + configurations.shadow + sourceSets.test.compileClasspath
+		runtimeClasspath += output + compileClasspath + sourceSets.test.runtimeClasspath
+	}
+}
+
+tasks.named("compileRecordsJava") {
+	dependsOn shadowJar
+	// Any JDK 17+ compiles release 17; CI uses 17. -PrecordsCompilerJdk=21 picks another installed one.
+	javaCompiler = javaToolchains.compilerFor {
+		languageVersion = JavaLanguageVersion.of((project.findProperty("recordsCompilerJdk") ?: "17") as int)
+	}
+	options.release = 17
+}
+
+[17, 21].each { feature ->
+	tasks.register("testRecordsJdk${feature}", Test) {
+		description = "Runs the records tests on a JDK ${feature} runtime, against the shaded jar."
+		group = "verification"
+		testClassesDirs = sourceSets.records.output.classesDirs
+		classpath = sourceSets.records.output + files(shadowJar.archiveFile) + configurations.shadow +
+				sourceSets.test.runtimeClasspath.filter { !it.path.contains("${File.separator}core-api${File.separator}build${File.separator}") }
+		dependsOn shadowJar
+		javaLauncher = javaToolchains.launcherFor {
+			languageVersion = JavaLanguageVersion.of(feature)
+		}
+		useJUnitPlatform()
+		jacoco {
+			enabled = false
+		}
+	}
+}

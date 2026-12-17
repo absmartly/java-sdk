@@ -151,14 +151,21 @@ public final class ABsmartlyClient implements AutoCloseable {
 		return Context.join(contextDataAsync());
 	}
 
-	/** Adds a listener for the events of every context this client creates. */
+	/**
+	 * Adds a listener for the events of every context this client creates. Listeners are called synchronously, on the
+	 * thread that raised the event, after the context's own listeners, as 1.x called its ContextEventLogger: a slow
+	 * listener slows that call. A listener added from inside a callback receives the events raised after it is added.
+	 */
 	public Subscription onEvent(final EventListener listener) {
 		return events_.addListener(listener);
 	}
 
 	/**
-	 * The events of every context this client creates, as a {@link Flow.Publisher}, delivered asynchronously and
-	 * completed when the client closes. Needs Android API 30+; use {@link #onEvent(EventListener)} below that.
+	 * The events of every context this client creates, as a {@link Flow.Publisher}: best effort, delivered
+	 * asynchronously on the client's executor. A subscriber receives only the events raised after it subscribes; one
+	 * that falls more than {@link Flow#defaultBufferSize()} events behind loses the newest (logged). Once
+	 * {@link #close()} starts, the stream admits no new event, delivers the ones it admitted before, then calls
+	 * onComplete. Needs Android API 30+; use {@link #onEvent(EventListener)} below that.
 	 */
 	public Flow.Publisher<ContextEvent> events() {
 		return events_.stream();
@@ -176,8 +183,10 @@ public final class ABsmartlyClient implements AutoCloseable {
 	}
 
 	/**
-	 * Closes the transport (when the client created it) and the scheduler (when the client created it). Open contexts
-	 * are not closed: close them first so their pending events are published. Idempotent.
+	 * Closes the transport (when the client created it) and the scheduler (when the client created it), and completes
+	 * {@link #events()}: from now on the stream admits no new event, from any context, and calls onComplete once the
+	 * events admitted before are delivered. Never waits for that delivery, and may be called from inside a listener or
+	 * a subscriber. Open contexts are not closed: close them first so their pending events are published. Idempotent.
 	 */
 	@Override
 	public void close() {
@@ -197,6 +206,10 @@ public final class ABsmartlyClient implements AutoCloseable {
 			// A caller-supplied scheduler remains under caller ownership and must be left running.
 			if (ownsScheduler_) {
 				scheduler_.shutdown();
+				// From inside a listener or subscriber (which may itself run on the scheduler), do not wait for it.
+				if (EventDispatcher.inCallback()) {
+					return;
+				}
 				try {
 					if (!scheduler_.awaitTermination(5000, TimeUnit.MILLISECONDS)) {
 						scheduler_.shutdownNow();

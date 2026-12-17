@@ -16,7 +16,8 @@ public final class Json {
 
 	private static final ObjectMapper MAPPER = JsonMapperUtils.createStandardObjectMapper();
 	private static final ObjectReader CONTEXT_READER = MAPPER.readerFor(ContextPayload.class);
-	private static final ObjectWriter WRITER = new ObjectMapper().writer();
+	private static final ObjectMapper WRITER_MAPPER = new ObjectMapper();
+	private static final ObjectWriter WRITER = WRITER_MAPPER.writer();
 
 	public static ContextPayload decodeContext(final byte[] bytes) {
 		try {
@@ -83,6 +84,29 @@ public final class Json {
 			throw new DecodingException("Failed to encode " + value.getClass().getSimpleName() + ": " + e.getMessage(),
 					e);
 		}
+	}
+
+	/**
+	 * The JSON object a caller's object maps to (public fields and getters, or record components), as a map of plain
+	 * JSON values; a Map is returned as it is. Uses the same writer as the publish body, so the published JSON is the
+	 * same as for the equivalent Map. Throws IllegalArgumentException with {@code notAnObject} as its message if the
+	 * value does not map to a JSON object.
+	 */
+	@SuppressWarnings("unchecked")
+	public static java.util.Map<String, Object> toObject(final Object value, final String notAnObject) {
+		if (value instanceof java.util.Map) {
+			return (java.util.Map<String, Object>) value;
+		}
+		final Object converted;
+		try {
+			converted = WRITER_MAPPER.convertValue(value, Object.class);
+		} catch (IllegalArgumentException e) {
+			throw new IllegalArgumentException(notAnObject, e);
+		}
+		if (!(converted instanceof java.util.Map)) {
+			throw new IllegalArgumentException(notAnObject);
+		}
+		return (java.util.Map<String, Object>) converted;
 	}
 
 	/** Converts a parsed JSON value (maps, lists, strings, numbers, booleans) to {@code type}. */

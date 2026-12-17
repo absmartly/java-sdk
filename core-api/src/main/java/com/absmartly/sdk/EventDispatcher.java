@@ -52,28 +52,29 @@ final class EventDispatcher {
 	}
 
 	// Loaded on the first call only: Flow and SubmissionPublisher need Android API 30.
+	@SuppressWarnings("unchecked")
 	synchronized java.util.concurrent.Flow.Publisher<ContextEvent> stream() {
-		if (stream_ == null) {
+		if (publisher_ == null) {
 			final EventStream stream = new EventStream(executor_);
-			if (streamClosed_ && (holds_ == 0)) {
+			if (streamClosed_) {
 				completeStream(stream);
 			}
 			stream_ = stream;
+			publisher_ = stream.publisher();
 		}
-		return ((EventStream) stream_).publisher();
+		return (java.util.concurrent.Flow.Publisher<ContextEvent>) publisher_;
 	}
 
 	/**
-	 * Completes the stream: now, or once the events still queued for it are delivered (see {@link #stage}). Never
-	 * throws: an executor that refuses the stream's terminal delivery is logged, and its subscribers miss onComplete.
+	 * Completes the stream: it admits no new event (EventStream.submit drops events offered to a closed publisher),
+	 * and its subscribers still receive the events admitted before, then onComplete. Never waits for that delivery and
+	 * never throws, so it is safe from inside a listener or a subscriber; an executor that refuses the terminal
+	 * delivery is logged, and its subscribers miss onComplete.
 	 */
 	void closeStream() {
 		final Object stream;
 		synchronized (this) {
 			streamClosed_ = true;
-			if (holds_ > 0) {
-				return;
-			}
 			stream = stream_;
 		}
 		if (stream != null) {
@@ -89,88 +90,20 @@ final class EventDispatcher {
 		}
 	}
 
-	private void hold() {
-		for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
-			synchronized (scope) {
-				++scope.holds_;
-			}
-		}
-	}
-
-	private void release() {
-		for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
-			final Object stream;
-			synchronized (scope) {
-				if ((--scope.holds_ > 0) || !scope.streamClosed_) {
-					continue;
-				}
-				stream = scope.stream_;
-			}
-			if (stream != null) {
-				completeStream((EventStream) stream);
-			}
-		}
-	}
-
 	private boolean hasReceivers() {
 		return !listeners_.isEmpty() || (stream_ != null) || ((parent_ != null) && parent_.hasReceivers());
 	}
 
 	/**
-	 * Reserves the delivery of a lifecycle event whose future is about to complete, and returns it, to run once the
-	 * future has completed, on the same thread. No subscriber or listener code runs before then, so either may wait on
-	 * that future, and the receivers are those registered by the time the delivery runs (for example by a continuation
-	 * of the future). Until the event is delivered, closing this scope's or a parent scope's stream (a continuation
-	 * closing the context or the client) waits, so the streams still receive it before they complete; and a lifecycle
-	 * event that such a continuation stages on this thread (its CLOSE) is delivered after it. Other threads are not
-	 * ordered behind it.
+	 * Raises an event on the calling thread: offers it to this scope's and the parent scopes' streams that still admit
+	 * events (asynchronous, best effort), then calls this scope's and the parent scopes' listeners synchronously, in
+	 * that order, as 1.x called its ContextEventLogger.
 	 */
-	Runnable stage(final Context context, final ContextEventLogger.EventType type, final @Nullable Object data) {
-		final Pending pending = new Pending(this);
-		hold();
-		final Staged staged = STAGED.get();
-		staged.queue.add(pending);
-		return () -> {
-			try {
-				pending.event = hasReceivers() ? toEvent(context, type, data) : null;
-			} finally {
-				pending.ready = true;
-				drain(staged);
-			}
-		};
-	}
-
 	void dispatch(final Context context, final ContextEventLogger.EventType type, final @Nullable Object data) {
-		if (hasReceivers()) {
-			deliver(toEvent(context, type, data));
-		}
-	}
-
-	// Delivers this thread's staged events in order while the head is ready. A delivery that stages and runs another
-	// (a listener closing the context) only marks it ready; the outer loop delivers it next.
-	private static void drain(final Staged staged) {
-		if (staged.draining) {
+		if (!hasReceivers()) {
 			return;
 		}
-		staged.draining = true;
-		try {
-			while (!staged.queue.isEmpty() && staged.queue.peekFirst().ready) {
-				final Pending head = staged.queue.pollFirst();
-				try {
-					if (head.event != null) {
-						head.scope.deliver(head.event);
-					}
-				} finally {
-					head.scope.release();
-				}
-			}
-		} finally {
-			staged.draining = false;
-		}
-	}
-
-	// Streams first: a listener that closes the context or the client then cannot drop the event from them.
-	private void deliver(final ContextEvent event) {
+		final ContextEvent event = toEvent(context, type, data);
 		for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
 			final Object stream = scope.stream_;
 			if (stream != null) {
@@ -182,25 +115,39 @@ final class EventDispatcher {
 		}
 	}
 
-	private static final class Pending {
-		Pending(final EventDispatcher scope) {
-			this.scope = scope;
-		}
-
-		final EventDispatcher scope;
-		boolean ready;
-		@Nullable
-		ContextEvent event;
-	}
-
 	private void notifyListeners(final ContextEvent event) {
 		for (final EventListener listener : listeners_) {
+			enterCallback();
 			try {
 				listener.onEvent(event);
 			} catch (final RuntimeException e) {
 				log.error("ABsmartly event listener threw on {}", event.type(), e);
+			} finally {
+				exitCallback();
 			}
 		}
+	}
+
+	// How many listener or subscriber callbacks are running on this thread. A close() called from one of them starts
+	// the close without waiting for it (see Context.close and ABsmartlyClient.close), so a callback never waits on
+	// work that is itself waiting for the callback to return.
+	private static final ThreadLocal<int[]> CALLBACKS = new ThreadLocal<int[]>() {
+		@Override
+		protected int[] initialValue() {
+			return new int[1];
+		}
+	};
+
+	static void enterCallback() {
+		++CALLBACKS.get()[0];
+	}
+
+	static void exitCallback() {
+		--CALLBACKS.get()[0];
+	}
+
+	static boolean inCallback() {
+		return CALLBACKS.get()[0] > 0;
 	}
 
 	private ContextEvent toEvent(final Context context, final ContextEventLogger.EventType type,
@@ -268,22 +215,8 @@ final class EventDispatcher {
 	private final List<EventListener> listeners_ = new CopyOnWriteArrayList<EventListener>();
 	// An EventStream once stream() was called; typed Object so this class never links Flow types eagerly.
 	private volatile @Nullable Object stream_;
+	// The publisher stream() returns, the same on every call. Guarded by this.
+	private @Nullable Object publisher_;
 	// Guarded by this.
 	private boolean streamClosed_;
-	// Lifecycle events staged in this scope or a child scope and not yet delivered. Guarded by this.
-	private int holds_;
-
-	// The lifecycle events this thread staged and has not delivered yet, in staging order.
-	private static final class Staged {
-		final java.util.ArrayDeque<Pending> queue = new java.util.ArrayDeque<Pending>();
-		boolean draining;
-	}
-
-	// An initialValue override: ThreadLocal.withInitial is not in the Android API 24 signature.
-	private static final ThreadLocal<Staged> STAGED = new ThreadLocal<Staged>() {
-		@Override
-		protected Staged initialValue() {
-			return new Staged();
-		}
-	};
 }
