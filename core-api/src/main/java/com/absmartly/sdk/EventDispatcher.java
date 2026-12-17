@@ -279,5 +279,11 @@ final class EventDispatcher {
 		boolean draining;
 	}
 
-	private static final ThreadLocal<Staged> STAGED = ThreadLocal.withInitial(Staged::new);
+	// An initialValue override: ThreadLocal.withInitial is not in the Android API 24 signature.
+	private static final ThreadLocal<Staged> STAGED = new ThreadLocal<Staged>() {
+		@Override
+		protected Staged initialValue() {
+			return new Staged();
+		}
+	};
 }
