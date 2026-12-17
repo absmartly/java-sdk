@@ -1755,6 +1755,29 @@ class ABsmartlyClientTest extends TestUtils {
 	}
 
 	@Test
+	void aReadyListenerThatClosesTheContextSeesReadyBeforeClose() throws InterruptedException {
+		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
+		final ABsmartlyClient client = client(new FakeTransport(request -> "GET".equals(request.method()) ? get
+				: CompletableFuture.completedFuture(new Transport.Response(200, "OK", new byte[0]))));
+		final Context context = client.newContext(ContextOptions.builder().unit("session_id", "u1")
+				.eventListener(event -> {
+					if (event.type() == ContextEvent.Type.READY) {
+						event.context().close();
+					}
+				}).build());
+		// Registered after the closing listener: it must still see READY before CLOSE.
+		final List<ContextEvent.Type> listened = Collections.synchronizedList(new ArrayList<>());
+		context.onEvent(event -> listened.add(event.type()));
+		final Recorder recorder = new Recorder();
+		context.events().subscribe(recorder);
+		get.complete(new Transport.Response(200, "OK", "{\"experiments\":[]}".getBytes(StandardCharsets.UTF_8)));
+
+		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		assertEquals(List.of(ContextEvent.Type.READY, ContextEvent.Type.CLOSE), recorder.types);
+		assertEquals(List.of(ContextEvent.Type.READY, ContextEvent.Type.CLOSE), listened);
+	}
+
+	@Test
 	void aListenerAddedByTheReadyContinuationGetsReady() {
 		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
 		final ABsmartlyClient client = client(new FakeTransport(request -> "GET".equals(request.method()) ? get
@@ -1874,6 +1897,7 @@ class ABsmartlyClientTest extends TestUtils {
 				}
 			});
 			assertDoesNotThrow(() -> context.closeAsync().join());
+			awaitStreamed(recorder.types, 1);
 			assertEquals(List.of(ContextEvent.Type.CLOSE), recorder.types);
 			assertEquals(ContextState.CLOSED, context.state());
 			assertDoesNotThrow(() -> context.closeAsync().join());

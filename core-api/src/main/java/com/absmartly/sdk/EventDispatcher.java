@@ -118,26 +118,24 @@ final class EventDispatcher {
 
 	/**
 	 * Reserves the delivery of a lifecycle event whose future is about to complete, and returns it, to run once the
-	 * future has completed. No subscriber or listener code runs before then, so either may wait on that future, and
-	 * the receivers are those registered by the time the delivery runs (for example by a continuation of the future).
-	 * Until the event is delivered, closing this scope's or a parent scope's stream (a continuation closing the context
-	 * or the client) waits, so the streams still receive it before they complete; and a lifecycle event staged later
-	 * (that continuation's CLOSE) is delivered after it.
+	 * future has completed, on the same thread. No subscriber or listener code runs before then, so either may wait on
+	 * that future, and the receivers are those registered by the time the delivery runs (for example by a continuation
+	 * of the future). Until the event is delivered, closing this scope's or a parent scope's stream (a continuation
+	 * closing the context or the client) waits, so the streams still receive it before they complete; and a lifecycle
+	 * event that such a continuation stages on this thread (its CLOSE) is delivered after it. Other threads are not
+	 * ordered behind it.
 	 */
 	Runnable stage(final Context context, final ContextEventLogger.EventType type, final @Nullable Object data) {
-		final Pending pending = new Pending();
+		final Pending pending = new Pending(this);
 		hold();
-		synchronized (queue_) {
-			queue_.add(pending);
-		}
+		final Staged staged = STAGED.get();
+		staged.queue.add(pending);
 		return () -> {
 			try {
 				pending.event = hasReceivers() ? toEvent(context, type, data) : null;
 			} finally {
-				synchronized (queue_) {
-					pending.ready = true;
-				}
-				drain();
+				pending.ready = true;
+				drain(staged);
 			}
 		};
 	}
@@ -148,27 +146,26 @@ final class EventDispatcher {
 		}
 	}
 
-	// Delivers staged events in order while the head is ready; one thread drains at a time.
-	private void drain() {
-		while (true) {
-			final Pending head;
-			synchronized (queue_) {
-				if (draining_ || queue_.isEmpty() || !queue_.peekFirst().ready) {
-					return;
+	// Delivers this thread's staged events in order while the head is ready. A delivery that stages and runs another
+	// (a listener closing the context) only marks it ready; the outer loop delivers it next.
+	private static void drain(final Staged staged) {
+		if (staged.draining) {
+			return;
+		}
+		staged.draining = true;
+		try {
+			while (!staged.queue.isEmpty() && staged.queue.peekFirst().ready) {
+				final Pending head = staged.queue.pollFirst();
+				try {
+					if (head.event != null) {
+						head.scope.deliver(head.event);
+					}
+				} finally {
+					head.scope.release();
 				}
-				draining_ = true;
-				head = queue_.pollFirst();
 			}
-			try {
-				if (head.event != null) {
-					deliver(head.event);
-				}
-			} finally {
-				synchronized (queue_) {
-					draining_ = false;
-				}
-				release();
-			}
+		} finally {
+			staged.draining = false;
 		}
 	}
 
@@ -186,7 +183,11 @@ final class EventDispatcher {
 	}
 
 	private static final class Pending {
-		// Guarded by queue_.
+		Pending(final EventDispatcher scope) {
+			this.scope = scope;
+		}
+
+		final EventDispatcher scope;
 		boolean ready;
 		@Nullable
 		ContextEvent event;
@@ -271,8 +272,12 @@ final class EventDispatcher {
 	private boolean streamClosed_;
 	// Lifecycle events staged in this scope or a child scope and not yet delivered. Guarded by this.
 	private int holds_;
-	// Lifecycle events reserved by stage, in delivery order. Guarded by itself.
-	private final java.util.ArrayDeque<Pending> queue_ = new java.util.ArrayDeque<Pending>();
-	// Guarded by queue_.
-	private boolean draining_;
+
+	// The lifecycle events this thread staged and has not delivered yet, in staging order.
+	private static final class Staged {
+		final java.util.ArrayDeque<Pending> queue = new java.util.ArrayDeque<Pending>();
+		boolean draining;
+	}
+
+	private static final ThreadLocal<Staged> STAGED = ThreadLocal.withInitial(Staged::new);
 }
