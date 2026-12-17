@@ -1548,7 +1548,6 @@ class ABsmartlyClientTest extends TestUtils {
 		}
 	}
 
-	// Records every streamed event and whether the stream completed.
 	static final class Recorder implements Flow.Subscriber<ContextEvent> {
 		final List<ContextEvent.Type> types = Collections.synchronizedList(new ArrayList<>());
 		final CountDownLatch completed = new CountDownLatch(1);
@@ -1691,6 +1690,68 @@ class ABsmartlyClientTest extends TestUtils {
 		assertTrue(trace.toString().contains("Invalid HTTP request header 'X-API-Key'"), trace.toString());
 	}
 
+	// Round 20: an inline executor runs onNext inside the offer; a subscriber that waits on the lifecycle future (or
+	// closes the context again) must not stop that future from completing.
+	@Test
+	@Timeout(value = 10)
+	void anInlineSubscriberCanWaitOnTheReadyFutureAndCloseFromClose() throws Exception {
+		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
+		final ABsmartlyClient client = ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k")
+				.application("a").environment("e").transport(new FakeTransport(request -> "GET".equals(request.method())
+						? get
+						: CompletableFuture.completedFuture(new Transport.Response(200, "OK", new byte[0]))))
+				.executor(Runnable::run).build();
+		closeables.add(client);
+		final Context context = client.newContext(SESSION);
+		final CompletableFuture<Context> ready = context.readyAsync();
+		final List<String> seen = Collections.synchronizedList(new ArrayList<>());
+		context.events().subscribe(new Flow.Subscriber<ContextEvent>() {
+			@Override
+			public void onSubscribe(final Flow.Subscription subscription) {
+				subscription.request(Long.MAX_VALUE);
+			}
+
+			@Override
+			public void onNext(final ContextEvent item) {
+				try {
+					if (item.type() == ContextEvent.Type.READY) {
+						seen.add("READY " + (ready.get(2, TimeUnit.SECONDS) == context));
+					} else if (item.type() == ContextEvent.Type.CLOSE) {
+						context.closeAsync().get(2, TimeUnit.SECONDS);
+						seen.add("CLOSE");
+					}
+				} catch (final Exception e) {
+					seen.add(item.type() + " " + e);
+				}
+			}
+
+			@Override
+			public void onError(final Throwable throwable) {}
+
+			@Override
+			public void onComplete() {}
+		});
+		get.complete(new Transport.Response(200, "OK", "{\"experiments\":[]}".getBytes(StandardCharsets.UTF_8)));
+		ready.get(5, TimeUnit.SECONDS);
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(List.of("READY true", "CLOSE"), seen);
+	}
+
+	@Test
+	void aListenerAddedByTheReadyContinuationGetsReady() {
+		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
+		final ABsmartlyClient client = client(new FakeTransport(request -> "GET".equals(request.method()) ? get
+				: CompletableFuture.completedFuture(new Transport.Response(200, "OK", new byte[0]))));
+		final Context context = client.newContext(SESSION);
+		final List<ContextEvent.Type> listened = Collections.synchronizedList(new ArrayList<>());
+		final CompletableFuture<Void> added = context.readyAsync()
+				.thenAccept(c -> c.onEvent(event -> listened.add(event.type())));
+		get.complete(new Transport.Response(200, "OK", "{\"experiments\":[]}".getBytes(StandardCharsets.UTF_8)));
+		added.join();
+		context.close();
+		assertEquals(List.of(ContextEvent.Type.READY, ContextEvent.Type.CLOSE), listened);
+	}
+
 	@Test
 	void aListenerCanStillWaitOnTheFutureItsEventFollows() {
 		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
@@ -1705,7 +1766,6 @@ class ABsmartlyClientTest extends TestUtils {
 		awaitStreamed(waited, 1);
 	}
 
-	// A goal property whose JSON differs on every read: the event reports the bytes the PUT sent.
 	public static final class Counter {
 		private final AtomicInteger reads = new AtomicInteger();
 
@@ -1736,7 +1796,6 @@ class ABsmartlyClientTest extends TestUtils {
 		assertEquals(sent, published.get(0).toJson());
 	}
 
-	// A property that serializes once and then fails: the publish still succeeds and is still reported.
 	public static final class OneShot {
 		private final AtomicInteger reads = new AtomicInteger();
 

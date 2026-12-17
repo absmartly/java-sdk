@@ -17,7 +17,6 @@ def kotlinVersion = "1.9.24"
 
 dependencies {
 	implementation project(path: ":core-api", configuration: "shadow")
-	implementation files(project(":core-api").tasks.named("shadowJar"))
 	implementation group: "org.jetbrains.kotlin", name: "kotlin-stdlib", version: kotlinVersion
 	r8 group: "com.android.tools", name: "r8", version: r8Version
 	probeRuntime group: "org.slf4j", name: "slf4j-api", version: slf4jVersion
@@ -30,30 +29,40 @@ dependencies {
 
 def minified = layout.buildDirectory.file("r8/probe-minified.jar")
 
-def minify = tasks.register("minifyProbe", JavaExec) {
-	dependsOn jar, project(":core-api").tasks.named("shadowJar")
+// Minifies the probe and the shaded jar with R8 into output, against the libraries in libraryArgs (a closure, so it is
+// read when the task runs).
+def registerMinify(String name, Provider<RegularFile> output, Closure<List<String>> libraryArgs) {
 	def shaded = project(":core-api").tasks.named("shadowJar").flatMap { it.archiveFile }
 	def rules = file("src/main/r8/probe.pro")
-	inputs.files(jar, shaded, rules, configurations.probeRuntime)
-	outputs.file(minified)
-	classpath = configurations.r8
-	mainClass = "com.android.tools.r8.R8"
-	doFirst {
-		minified.get().asFile.parentFile.mkdirs()
-		args = [
-			"--classfile",
-			"--release",
-			"--output",
-			minified.get().asFile.path,
-			"--lib",
-			System.getProperty("java.home"),
-			"--pg-conf",
-			rules.path,
-			jar.archiveFile.get().asFile.path,
-			shaded.get().asFile.path
-		] +
-		configurations.probeRuntime.files.collect { it.path }
+	return tasks.register(name, JavaExec) {
+		dependsOn jar, project(":core-api").tasks.named("shadowJar")
+		inputs.files(jar, shaded, rules, configurations.probeRuntime)
+		outputs.file(output)
+		classpath = configurations.r8
+		mainClass = "com.android.tools.r8.R8"
+		doFirst {
+			output.get().asFile.parentFile.mkdirs()
+			args = [
+				"--classfile",
+				"--release",
+				"--output",
+				output.get().asFile.path
+			] + libraryArgs() + [
+				"--pg-conf",
+				rules.path,
+				jar.archiveFile.get().asFile.path,
+				shaded.get().asFile.path
+			] +
+			configurations.probeRuntime.files.collect { it.path }
+		}
 	}
+}
+
+def minify = registerMinify("minifyProbe", minified) {
+	[
+		"--lib",
+		System.getProperty("java.home")
+	]
 }
 
 // An Android-like library, stricter than Android: only java.base and java.logging. Like Android it has no
@@ -81,40 +90,18 @@ def extractAndroidLike = tasks.register("extractAndroidLikeLibrary") {
 	}
 }
 
-def minifyAndroid = tasks.register("minifyProbeForAndroid", JavaExec) {
-	dependsOn jar, extractAndroidLike, project(":core-api").tasks.named("shadowJar")
-	def shaded = project(":core-api").tasks.named("shadowJar").flatMap { it.archiveFile }
-	def rules = file("src/main/r8/probe.pro")
-	def output = layout.buildDirectory.file("r8/probe-android.jar")
-	inputs.files(jar, shaded, rules, configurations.probeRuntime)
-	outputs.file(output)
-	classpath = configurations.r8
-	mainClass = "com.android.tools.r8.R8"
-	doFirst {
-		output.get().asFile.parentFile.mkdirs()
-		def libs = [
-			"java.base",
-			"java.logging"
-		].collectMany { module ->
-			[
-				"--lib",
-				new File(androidLike.get().asFile, "${module}/classes").path
-			]
-		}
-		args = [
-			"--classfile",
-			"--release",
-			"--output",
-			output.get().asFile.path
-		] + libs + [
-			"--pg-conf",
-			rules.path,
-			jar.archiveFile.get().asFile.path,
-			shaded.get().asFile.path
-		] +
-		configurations.probeRuntime.files.collect { it.path }
+def minifyAndroid = registerMinify("minifyProbeForAndroid", layout.buildDirectory.file("r8/probe-android.jar")) {
+	[
+		"java.base",
+		"java.logging"
+	].collectMany { module ->
+		[
+			"--lib",
+			new File(androidLike.get().asFile, "${module}/classes").path
+		]
 	}
 }
+minifyAndroid.configure { dependsOn extractAndroidLike }
 
 // Runs the minified probe alone on the class path: everything it needs must have survived R8.
 def runMinified = tasks.register("runMinifiedProbe", JavaExec) {

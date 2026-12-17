@@ -1121,8 +1121,6 @@ public final class Context implements AutoCloseable {
 		return closeCallerFuture(attempt);
 	}
 
-	// CLOSE is offered to the streams before the close future completes, so a continuation that closes the client
-	// cannot complete the client's stream without it; listeners still run after, and can wait on that future.
 	private void completeClose(final CompletableFuture<Void> attempt) {
 		closed_.set(true);
 		closing_.set(false);
@@ -1132,13 +1130,7 @@ public final class Context implements AutoCloseable {
 		try {
 			closed.run();
 		} finally {
-			try {
-				events_.closeStream();
-			} catch (final RuntimeException e) {
-				// The stream's terminal delivery could not be scheduled (a refusing executor): its subscribers miss
-				// onComplete, but the context is closed and the caller is not affected.
-				log.warn("ABsmartly event stream could not complete on close: {}", e.toString());
-			}
+			events_.closeStream();
 		}
 	}
 
@@ -2768,22 +2760,29 @@ public final class Context implements AutoCloseable {
 		}
 	}
 
+	// The raw hook runs first and may throw (the engine is written to tolerate that); typed receivers are isolated.
 	private void logEvent(ContextEventLogger.EventType event, @Nullable Object data) {
-		stageEvent(event, data).run();
+		try {
+			if (eventLogger_ != null) {
+				eventLogger_.handleEvent(this, event, data);
+			}
+		} finally {
+			events_.dispatch(this, event, data);
+		}
 	}
 
-	// Offers the typed event to the streams now and returns the rest of the delivery: the raw hook, which may throw
-	// (the engine is written to tolerate that), then the isolated typed listeners. A lifecycle event is staged before
-	// its future completes, so that a continuation closing the context or the client cannot drop it from a stream.
+	// A lifecycle event is staged before its future completes and delivered, like logEvent, after it: a continuation
+	// that closes the context or the client in between cannot complete a stream without the event (see
+	// EventDispatcher.stage).
 	private Runnable stageEvent(final ContextEventLogger.EventType event, final @Nullable Object data) {
-		final Runnable listeners = events_.stage(this, event, data);
+		final Runnable typed = events_.stage(this, event, data);
 		return () -> {
 			try {
 				if (eventLogger_ != null) {
 					eventLogger_.handleEvent(this, event, data);
 				}
 			} finally {
-				listeners.run();
+				typed.run();
 			}
 		};
 	}

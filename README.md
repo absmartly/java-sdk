@@ -334,12 +334,11 @@ is logged and ignored. For reactive code, `client.events()` and `context.events(
 `java.util.concurrent.Flow.Publisher<ContextEvent>` that delivers asynchronously and completes when the client or
 context closes (Android API 30+; use `onEvent` below that).
 
-`ReadyEvent`, `RefreshEvent`, `CloseEvent` and the `ErrorEvent` of a failed load or refresh go to the streams before
-the matching future (`readyAsync()`, `refreshAsync()`, `closeAsync()`) completes, so a continuation that closes the
-context or the client never drops them from a stream. Listeners get them after the future completes, as in 1.x, so a
-listener may wait on that future; an event caused by such a continuation, for example an exposure from
-`readyAsync().thenAccept(c -> c.treatment("exp"))`, can therefore reach a listener before the `ReadyEvent`, but a
-stream after it.
+`ReadyEvent`, `RefreshEvent`, `CloseEvent` and the `ErrorEvent` of a failed load or refresh are delivered, to listeners
+and streams alike, after the matching future (`readyAsync()`, `refreshAsync()`, `closeAsync()`) completes, as in 1.x,
+so a listener or subscriber may wait on that future. A continuation of the future that closes the context or the
+client does not complete a stream before the event reaches it. An event the continuation itself causes, for example an
+exposure from `readyAsync().thenAccept(c -> c.treatment("exp"))`, can arrive before the `ReadyEvent`.
 
 ### Errors
 

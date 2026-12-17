@@ -100,8 +100,9 @@ support window.
   reads it. 1.x failed such a context (`FAILED`, with a `NullPointerException` as its error).
 - `PublishEvent.toJson()` is the exact body the publish sent: it is encoded once, so a goal property that serializes
   differently on a second read can no longer make the event disagree with the request, or suppress the event.
-- `ReadyEvent`, `RefreshEvent`, `CloseEvent` and the load or refresh `ErrorEvent` reach the event streams before their
-  future completes (see the README's Events section); listeners still run after it, as in 1.x.
+- A continuation of `readyAsync()`, `refreshAsync()` or `closeAsync()` that closes the context or the client does not
+  complete an event stream before the matching `ReadyEvent`, `RefreshEvent`, `ErrorEvent` or `CloseEvent` reaches it
+  (see the README's Events section). As in 1.x, those events are delivered after their future completes.
 
 ## 1.10.2 (2026-12-14)
 

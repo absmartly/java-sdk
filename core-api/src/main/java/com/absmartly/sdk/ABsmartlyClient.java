@@ -189,14 +189,7 @@ public final class ABsmartlyClient implements AutoCloseable {
 		}
 
 		try {
-			try {
-				events_.closeStream();
-			} catch (final RuntimeException e) {
-				// The stream's terminal delivery could not be scheduled (a shut-down executor): its subscribers miss
-				// onComplete, but the client's own resources are still released.
-				org.slf4j.LoggerFactory.getLogger(ABsmartlyClient.class)
-						.warn("ABsmartly event stream could not complete on close: {}", e.toString());
-			}
+			events_.closeStream();
 			if (ownsTransport_) {
 				client_.close();
 			}

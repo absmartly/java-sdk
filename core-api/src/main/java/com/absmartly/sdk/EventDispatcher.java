@@ -55,18 +55,60 @@ final class EventDispatcher {
 	synchronized java.util.concurrent.Flow.Publisher<ContextEvent> stream() {
 		if (stream_ == null) {
 			final EventStream stream = new EventStream(executor_);
-			if (streamClosed_) {
-				stream.close();
+			if (streamClosed_ && (holds_ == 0)) {
+				completeStream(stream);
 			}
 			stream_ = stream;
 		}
 		return ((EventStream) stream_).publisher();
 	}
 
-	synchronized void closeStream() {
-		streamClosed_ = true;
-		if (stream_ != null) {
-			((EventStream) stream_).close();
+	/**
+	 * Completes the stream: now, or once the events still queued for it are delivered (see {@link #stage}). Never
+	 * throws: an executor that refuses the stream's terminal delivery is logged, and its subscribers miss onComplete.
+	 */
+	void closeStream() {
+		final Object stream;
+		synchronized (this) {
+			streamClosed_ = true;
+			if (holds_ > 0) {
+				return;
+			}
+			stream = stream_;
+		}
+		if (stream != null) {
+			completeStream((EventStream) stream);
+		}
+	}
+
+	private static void completeStream(final EventStream stream) {
+		try {
+			stream.close();
+		} catch (final RuntimeException e) {
+			log.warn("ABsmartly event stream could not complete on close: {}", e.toString());
+		}
+	}
+
+	private void hold() {
+		for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
+			synchronized (scope) {
+				++scope.holds_;
+			}
+		}
+	}
+
+	private void release() {
+		for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
+			final Object stream;
+			synchronized (scope) {
+				if ((--scope.holds_ > 0) || !scope.streamClosed_) {
+					continue;
+				}
+				stream = scope.stream_;
+			}
+			if (stream != null) {
+				completeStream((EventStream) stream);
+			}
 		}
 	}
 
@@ -75,26 +117,79 @@ final class EventDispatcher {
 	}
 
 	/**
-	 * Offers the event to this scope's and the parent scopes' streams now, and returns the listener delivery to run
-	 * once the matching future has completed. A continuation of that future may close the context or the client, and
-	 * with it a stream; offering first keeps the event in every stream, while a listener can still wait on the future.
+	 * Reserves the delivery of a lifecycle event whose future is about to complete, and returns it, to run once the
+	 * future has completed. No subscriber or listener code runs before then, so either may wait on that future, and
+	 * the receivers are those registered by the time the delivery runs (for example by a continuation of the future).
+	 * Until the event is delivered, closing this scope's or a parent scope's stream (a continuation closing the context
+	 * or the client) waits, so the streams still receive it before they complete; and a lifecycle event staged later
+	 * (that continuation's CLOSE) is delivered after it.
 	 */
 	Runnable stage(final Context context, final ContextEventLogger.EventType type, final @Nullable Object data) {
-		if (!hasReceivers()) {
-			return () -> {};
+		final Pending pending = new Pending();
+		hold();
+		synchronized (queue_) {
+			queue_.add(pending);
 		}
-		final ContextEvent event = toEvent(context, type, data);
+		return () -> {
+			try {
+				pending.event = hasReceivers() ? toEvent(context, type, data) : null;
+			} finally {
+				synchronized (queue_) {
+					pending.ready = true;
+				}
+				drain();
+			}
+		};
+	}
+
+	void dispatch(final Context context, final ContextEventLogger.EventType type, final @Nullable Object data) {
+		if (hasReceivers()) {
+			deliver(toEvent(context, type, data));
+		}
+	}
+
+	// Delivers staged events in order while the head is ready; one thread drains at a time.
+	private void drain() {
+		while (true) {
+			final Pending head;
+			synchronized (queue_) {
+				if (draining_ || queue_.isEmpty() || !queue_.peekFirst().ready) {
+					return;
+				}
+				draining_ = true;
+				head = queue_.pollFirst();
+			}
+			try {
+				if (head.event != null) {
+					deliver(head.event);
+				}
+			} finally {
+				synchronized (queue_) {
+					draining_ = false;
+				}
+				release();
+			}
+		}
+	}
+
+	// Streams first: a listener that closes the context or the client then cannot drop the event from them.
+	private void deliver(final ContextEvent event) {
 		for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
 			final Object stream = scope.stream_;
 			if (stream != null) {
 				((EventStream) stream).submit(event);
 			}
 		}
-		return () -> {
-			for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
-				scope.notifyListeners(event);
-			}
-		};
+		for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
+			scope.notifyListeners(event);
+		}
+	}
+
+	private static final class Pending {
+		// Guarded by queue_.
+		boolean ready;
+		@Nullable
+		ContextEvent event;
 	}
 
 	private void notifyListeners(final ContextEvent event) {
@@ -174,4 +269,10 @@ final class EventDispatcher {
 	private volatile @Nullable Object stream_;
 	// Guarded by this.
 	private boolean streamClosed_;
+	// Lifecycle events staged in this scope or a child scope and not yet delivered. Guarded by this.
+	private int holds_;
+	// Lifecycle events reserved by stage, in delivery order. Guarded by itself.
+	private final java.util.ArrayDeque<Pending> queue_ = new java.util.ArrayDeque<Pending>();
+	// Guarded by queue_.
+	private boolean draining_;
 }

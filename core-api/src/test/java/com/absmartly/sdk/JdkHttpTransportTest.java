@@ -934,7 +934,7 @@ class JdkHttpTransportTest {
 	}
 
 	@Test
-	void rejectedCompletionHandOffDeliversTheOutcomeInline() {
+	void aRefusedCompletionHandOffIsStillDelivered() {
 		final java.util.concurrent.Executor refusing = command -> {
 			throw new java.util.concurrent.RejectedExecutionException("saturated");
 		};
@@ -942,8 +942,22 @@ class JdkHttpTransportTest {
 				.orTimeout(5, TimeUnit.SECONDS).join());
 		final IllegalStateException failure = new IllegalStateException("failed");
 		final CompletionException error = assertThrows(CompletionException.class, () -> JdkHttpTransport
-				.onExecutor(CompletableFuture.<String> failedFuture(failure), refusing).join());
+				.onExecutor(CompletableFuture.<String> failedFuture(failure), refusing).orTimeout(5, TimeUnit.SECONDS)
+				.join());
 		assertSame(failure, error.getCause());
+	}
+
+	// A timeout completes on the JDK's shared delay thread; a refused hand-off must not run the caller's continuation
+	// there, where a blocking continuation would stall every other timer and back-off in the JVM.
+	@Test
+	void aRefusedHandOffAfterATimeoutNeverRunsOnTheSharedDelayThread() {
+		final java.util.concurrent.Executor refusing = command -> {
+			throw new java.util.concurrent.RejectedExecutionException("saturated");
+		};
+		final String thread = JdkHttpTransport
+				.onExecutor(new CompletableFuture<String>().orTimeout(100, TimeUnit.MILLISECONDS), refusing)
+				.handle((response, error) -> Thread.currentThread().getName()).join();
+		assertFalse(thread.toLowerCase(java.util.Locale.ROOT).contains("delay"), thread);
 	}
 
 	// The collector accepted the PUT; a callback executor that refuses the hand-off must not turn that 204 into a

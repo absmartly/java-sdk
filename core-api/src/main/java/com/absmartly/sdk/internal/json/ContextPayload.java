@@ -4,11 +4,16 @@ import java.util.Arrays;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class ContextPayload {
+	// A JSON null reads as empty, as javascript-sdk reads it (data.experiments || []).
+	@JsonSetter(nulls = Nulls.AS_EMPTY)
 	public Experiment[] experiments = new Experiment[0];
+	@JsonSetter(nulls = Nulls.AS_EMPTY)
 	public Experiment[] holdouts = new Experiment[0];
 
 	public ContextPayload() {}

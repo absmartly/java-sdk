@@ -92,26 +92,12 @@ shadowJar {
 // stays out of the jar task's view; it is still published through components.shadow.
 // The plugin writes the entry while it copies, so the manifest is rewritten once the jar exists.
 shadowJar.doLast {
-	def jarFile = archiveFile.get().asFile
-	def uri = URI.create("jar:" + jarFile.toURI())
+	def uri = URI.create("jar:" + archiveFile.get().asFile.toURI())
 	java.nio.file.FileSystems.newFileSystem(uri, [:]).withCloseable { fs ->
 		def path = fs.getPath("META-INF/MANIFEST.MF")
-		def text = new String(java.nio.file.Files.readAllBytes(path), "UTF-8")
-		// Drop the Class-Path line and only its continuation lines (those start with a space).
-		def kept = []
-		def inClassPath = false
-		text.split("\r?\n").each { line ->
-			if (line.startsWith("Class-Path:")) {
-				inClassPath = true
-			} else if (!(inClassPath && line.startsWith(" "))) {
-				inClassPath = false
-				kept << line
-			}
-		}
-		while (!kept.isEmpty() && kept.last().isEmpty()) {
-			kept.removeLast()
-		}
-		java.nio.file.Files.write(path, (kept.join("\r\n") + "\r\n\r\n").getBytes("UTF-8"))
+		def manifest = java.nio.file.Files.newInputStream(path).withCloseable { new java.util.jar.Manifest(it) }
+		manifest.mainAttributes.remove(java.util.jar.Attributes.Name.CLASS_PATH)
+		java.nio.file.Files.newOutputStream(path).withCloseable { manifest.write(it) }
 	}
 }
 

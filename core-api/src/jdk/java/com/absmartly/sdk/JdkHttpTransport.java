@@ -359,8 +359,9 @@ public final class JdkHttpTransport implements Transport {
 	}
 
 	// Moves a completion onto the callback executor. If the executor rejects the task (shut down, or saturated), the
-	// outcome is delivered on the completing thread instead, as the 1.x Apache client always did: a response that
-	// arrived, such as the 204 of a publish the collector accepted, is never turned into a failure that gets resent.
+	// outcome is still delivered, on the SDK's own pool (never on the JDK's shared delay thread, which a timeout or a
+	// back-off completes on): a response that arrived, such as the 204 of a publish the collector accepted, is never
+	// turned into a failure that gets resent.
 	static <T> CompletableFuture<T> onExecutor(final CompletableFuture<T> source, final Executor executor) {
 		final CompletableFuture<T> moved = new CompletableFuture<T>();
 		source.whenComplete((value, error) -> {
@@ -374,19 +375,29 @@ public final class JdkHttpTransport implements Transport {
 			try {
 				executor.execute(settle);
 			} catch (final RuntimeException rejected) {
-				settle.run();
+				fallback(settle);
 			}
 		});
 		return moved;
 	}
 
+	// A refused retry hand-off fails the request, on the SDK's own pool for the same reason.
 	private static void dispatch(final Executor executor, final Runnable task, final CompletableFuture<?> target,
 			final HttpRequest request) {
 		try {
 			executor.execute(task);
 		} catch (final RuntimeException rejected) {
-			target.completeExceptionally(new TransportException(request.method() + " " + request.uri().getPath()
-					+ " could not be scheduled on the transport executor", rejected));
+			final TransportException failure = new TransportException(request.method() + " "
+					+ request.uri().getPath() + " could not be scheduled on the transport executor", rejected);
+			fallback(() -> target.completeExceptionally(failure));
+		}
+	}
+
+	private static void fallback(final Runnable task) {
+		try {
+			AsyncExecutor.get().execute(task);
+		} catch (final RuntimeException e) {
+			task.run();
 		}
 	}
 
@@ -442,7 +453,6 @@ public final class JdkHttpTransport implements Transport {
 		}
 	}
 
-	// For tests.
 	@Nullable
 	HttpClient httpClient() {
 		return httpClient_;
@@ -542,7 +552,6 @@ public final class JdkHttpTransport implements Transport {
 		private @Nullable Executor executor_;
 	}
 
-	// Null once closed.
 	private volatile @Nullable HttpClient httpClient_;
 	private final Executor callbackExecutor_;
 	// Exchanges handed to the HTTP client, for tests: a request that is cancelled at once may never reach a server.
