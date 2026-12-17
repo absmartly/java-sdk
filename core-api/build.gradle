@@ -258,7 +258,10 @@ tasks.named("compileRecordsJava") {
 	options.release = 17
 }
 
-[17, 21].each { feature ->
+[
+	17,
+	21
+].each { feature ->
 	tasks.register("testRecordsJdk${feature}", Test) {
 		description = "Runs the records tests on a JDK ${feature} runtime, against the shaded jar."
 		group = "verification"

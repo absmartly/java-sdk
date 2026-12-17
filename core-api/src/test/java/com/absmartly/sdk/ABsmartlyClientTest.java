@@ -11,7 +11,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
@@ -52,6 +51,22 @@ class ABsmartlyClientTest extends TestUtils {
 		for (final AutoCloseable closeable : closeables) {
 			closeable.close();
 		}
+	}
+
+	// A client whose executor runs inline: data decodes, and READY, REFRESH and ERROR are raised, on the thread that
+	// completes the response, so the event order a test observes is deterministic.
+	ABsmartlyClient inlineClient(final Transport transport) {
+		final ABsmartlyClient client = ABsmartlyClient.builder()
+				.endpoint(URI.create("https://acme.absmartly.io/v1"))
+				.apiKey("key")
+				.application("website")
+				.environment("production")
+				.transport(transport)
+				.executor(Runnable::run)
+				.clock(Clock.fixed(1_620_000_000_000L))
+				.build();
+		closeables.add(client);
+		return client;
 	}
 
 	ABsmartlyClient client(final Transport transport) {
@@ -1737,14 +1752,13 @@ class ABsmartlyClientTest extends TestUtils {
 	}
 
 	// Jervasion round 21, probe 2: a readiness continuation refreshes (data supplied inline) and then adds the first
-	// listener. The listener receives every event raised after it is added: the second REFRESH, READY (raised once the
-	// continuations of the ready future have run, as in 1.x; the refreshed data decodes on another thread, so the two
-	// may come in either order) and CLOSE.
+	// listener. The listener receives every event raised after it is added: the second REFRESH, then READY (raised once
+	// the continuations of the ready future have run, as in 1.x), then CLOSE.
 	@Test
 	void aListenerAddedAfterARefreshInAContinuationGetsTheEventsThatFollow() {
 		final AtomicInteger gets = new AtomicInteger();
 		final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
-		final ABsmartlyClient client = client(new FakeTransport(request -> {
+		final ABsmartlyClient client = inlineClient(new FakeTransport(request -> {
 			if (!"GET".equals(request.method())) {
 				return CompletableFuture.completedFuture(new Transport.Response(200, "OK", new byte[0]));
 			}
@@ -1760,23 +1774,22 @@ class ABsmartlyClientTest extends TestUtils {
 			c.refresh();
 		});
 		first.complete(new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
-		added.join();
+		assertTrue(added.isDone());
 		context.close();
-		assertEquals(Set.of(ContextEvent.Type.REFRESH, ContextEvent.Type.READY), Set.copyOf(listened.subList(0, 2)));
-		assertEquals(List.of(ContextEvent.Type.CLOSE), listened.subList(2, listened.size()));
+		assertEquals(List.of(ContextEvent.Type.REFRESH, ContextEvent.Type.READY, ContextEvent.Type.CLOSE), listened);
 	}
 
 	@Test
 	void aListenerAddedByTheReadyContinuationGetsReady() {
 		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
-		final ABsmartlyClient client = client(new FakeTransport(request -> "GET".equals(request.method()) ? get
+		final ABsmartlyClient client = inlineClient(new FakeTransport(request -> "GET".equals(request.method()) ? get
 				: CompletableFuture.completedFuture(new Transport.Response(200, "OK", new byte[0]))));
 		final Context context = client.newContext(SESSION);
 		final List<ContextEvent.Type> listened = Collections.synchronizedList(new ArrayList<>());
 		final CompletableFuture<Void> added = context.readyAsync()
 				.thenAccept(c -> c.onEvent(event -> listened.add(event.type())));
 		get.complete(new Transport.Response(200, "OK", "{\"experiments\":[]}".getBytes(StandardCharsets.UTF_8)));
-		added.join();
+		assertTrue(added.isDone());
 		context.close();
 		assertEquals(List.of(ContextEvent.Type.READY, ContextEvent.Type.CLOSE), listened);
 	}
@@ -1818,7 +1831,7 @@ class ABsmartlyClientTest extends TestUtils {
 	@Test
 	void aListenerCanStillWaitOnTheFutureItsEventFollows() {
 		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
-		final ABsmartlyClient client = client(new FakeTransport(request -> get));
+		final ABsmartlyClient client = inlineClient(new FakeTransport(request -> get));
 		final List<Context> waited = Collections.synchronizedList(new ArrayList<>());
 		client.newContext(ContextOptions.builder().unit("session_id", "u1").eventListener(event -> {
 			if (event.type() == ContextEvent.Type.READY) {
@@ -1826,7 +1839,7 @@ class ABsmartlyClientTest extends TestUtils {
 			}
 		}).build());
 		get.complete(new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
-		awaitStreamed(waited, 1);
+		assertEquals(1, waited.size(), "READY reached the listener, which waited on the completed future");
 	}
 
 	public static final class Purchase {
