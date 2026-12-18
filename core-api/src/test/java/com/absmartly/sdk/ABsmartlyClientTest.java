@@ -1715,11 +1715,11 @@ class ABsmartlyClientTest extends TestUtils {
 		assertEquals(List.of("READY true", "CLOSE"), seen);
 	}
 
-	// READY is raised after the ready future's continuations (as in 1.x); one that closes the context ends the stream
-	// first, so the stream carries only CLOSE.
+	// READY is raised after the ready future's continuations (as in 1.x); one that closes the context, and a context
+	// of another client, ends both streams first: each carries only CLOSE and completes. (A callback must not block
+	// waiting for onComplete, so the test waits from its own thread.)
 	@Test
-	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-	void aContinuationThatClosesCanWaitForTheStreamToComplete() throws Exception {
+	void aContinuationThatClosesEndsTheStreams() throws Exception {
 		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
 		final ABsmartlyClient client = client(new FakeTransport(request -> "GET".equals(request.method()) ? get
 				: CompletableFuture.completedFuture(new Transport.Response(200, "OK", new byte[0]))));
@@ -1730,23 +1730,17 @@ class ABsmartlyClientTest extends TestUtils {
 		final Context sibling = other.context(SESSION);
 		final Recorder siblingRecorder = new Recorder(true);
 		sibling.events().subscribe(siblingRecorder);
-		final CompletableFuture<Boolean> waited = context.readyAsync().thenApply(c -> {
+		final CompletableFuture<Void> closed = context.readyAsync().thenAccept(c -> {
 			c.close();
 			sibling.close();
-			try {
-				return recorder.completed.await(5, TimeUnit.SECONDS)
-						&& siblingRecorder.completed.await(5, TimeUnit.SECONDS);
-			} catch (final InterruptedException e) {
-				Thread.currentThread().interrupt();
-				return false;
-			}
 		});
 		get.complete(new Transport.Response(200, "OK", "{\"experiments\":[]}".getBytes(StandardCharsets.UTF_8)));
-		assertTrue(waited.get(8, TimeUnit.SECONDS), "both streams completed while the continuation waited");
-		assertEquals(List.of(), recorder.errors);
-		assertEquals(List.of(), siblingRecorder.errors);
+		closed.get(5, TimeUnit.SECONDS);
+		awaitCompleted(recorder);
+		awaitCompleted(siblingRecorder);
 		assertEquals(ContextState.CLOSED, context.state());
 		assertEquals(List.of(ContextEvent.Type.CLOSE), recorder.types);
+		assertEquals(List.of(ContextEvent.Type.CLOSE), siblingRecorder.types);
 	}
 
 	@Test
@@ -1958,10 +1952,10 @@ class ABsmartlyClientTest extends TestUtils {
 		assertThrows(NullPointerException.class, () -> context.events().subscribe(null));
 	}
 
-	// The close future's continuation waits for the subscriber's onComplete: the stream has already completed.
+	// The context stream ends with CLOSE and completes no later than the close future: a continuation chained on that
+	// future sees the stream already sealed.
 	@Test
-	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-	void aCloseContinuationCanWaitForTheStreamToComplete() throws Exception {
+	void theContextStreamIsSealedWhenTheCloseFutureCompletes() throws Exception {
 		final CompletableFuture<Transport.Response> put = new CompletableFuture<>();
 		final ABsmartlyClient client = client(new FakeTransport(request -> "PUT".equals(request.method()) ? put
 				: CompletableFuture.completedFuture(
@@ -1970,17 +1964,10 @@ class ABsmartlyClientTest extends TestUtils {
 		final Recorder recorder = new Recorder(true);
 		context.events().subscribe(recorder);
 		context.track("goal");
-		final CompletableFuture<Boolean> waited = context.closeAsync().thenApply(ignored -> {
-			try {
-				return recorder.completed.await(5, TimeUnit.SECONDS);
-			} catch (final InterruptedException e) {
-				Thread.currentThread().interrupt();
-				return false;
-			}
-		});
+		final CompletableFuture<Void> closed = context.closeAsync().thenRun(() -> context.refreshAsync());
 		put.complete(new Transport.Response(200, "OK", new byte[0]));
-		assertTrue(waited.get(8, TimeUnit.SECONDS), "onComplete arrived while the close continuation waited");
-		assertEquals(List.of(), recorder.errors);
+		closed.exceptionally(e -> null).get(5, TimeUnit.SECONDS);
+		awaitCompleted(recorder);
 		assertEquals(List.of(ContextEvent.Type.GOAL, ContextEvent.Type.PUBLISH, ContextEvent.Type.CLOSE),
 				recorder.types);
 	}
@@ -2049,33 +2036,62 @@ class ABsmartlyClientTest extends TestUtils {
 		assertTrue(completed.get(5, TimeUnit.SECONDS), "onComplete ran after close() returned");
 	}
 
-	// A context listener that registers a client listener (and a subscriber that subscribes to the client stream)
-	// while an event is delivered: neither new receiver gets that event, only the ones that follow.
+	// A context listener registers a client listener and a client subscriber while a GOAL is delivered. Whether they
+	// receive that GOAL is unspecified, so the test does not look at it; both receive every event raised after the
+	// callback returned.
 	@Test
-	void receiversRegisteredDuringAnEventDoNotGetThatEvent() throws InterruptedException {
+	void receiversRegisteredDuringAnEventGetTheEventsThatFollow() throws InterruptedException {
 		final ABsmartlyClient client = inlineClient(FakeTransport.ok(CONTEXT_JSON));
 		final Context context = client.context(SESSION);
 		final List<String> clientListened = Collections.synchronizedList(new ArrayList<>());
 		final Recorder clientRecorder = new Recorder(true);
+		final List<String> streamed = Collections.synchronizedList(new ArrayList<>());
 		final java.util.concurrent.atomic.AtomicBoolean registered = new java.util.concurrent.atomic.AtomicBoolean();
 		context.onEvent(event -> {
 			if ((event.type() == ContextEvent.Type.GOAL) && registered.compareAndSet(false, true)) {
-				client.onEvent(later -> clientListened.add(later.type() + " " + ((later instanceof GoalEvent)
-						? ((GoalEvent) later).goal().name()
-						: "")));
+				client.onEvent(later -> clientListened.add(goalName(later)));
 				client.events().subscribe(clientRecorder);
+				client.events().subscribe(new Flow.Subscriber<ContextEvent>() {
+					@Override
+					public void onSubscribe(final Flow.Subscription subscription) {
+						subscription.request(Long.MAX_VALUE);
+					}
+
+					@Override
+					public void onNext(final ContextEvent item) {
+						streamed.add(goalName(item));
+					}
+
+					@Override
+					public void onError(final Throwable throwable) {}
+
+					@Override
+					public void onComplete() {}
+				});
 			}
 		});
 		context.track("first");
 		context.track("second");
-		awaitStreamed(clientRecorder.types, 1);
-		assertEquals(List.of("GOAL second"), clientListened);
-		assertEquals(List.of(ContextEvent.Type.GOAL), clientRecorder.types);
+		context.track("third");
+		awaitStreamed(streamed, streamed.contains("first") ? 3 : 2);
+		assertEquals(List.of("second", "third"), afterFirst(clientListened));
+		assertEquals(List.of("second", "third"), afterFirst(streamed));
 		assertEquals(List.of(), clientRecorder.errors);
 	}
 
-	// A goal queued with a long publish delay, and a sibling context's CLOSE listener closes the client: once close()
-	// returns, the owned scheduler starts no delayed publish.
+	private static String goalName(final ContextEvent event) {
+		return (event instanceof GoalEvent) ? ((GoalEvent) event).goal().name() : event.type().toString();
+	}
+
+	// The events after the in-progress "first", which a receiver registered during its delivery may or may not get.
+	private static List<String> afterFirst(final List<String> received) {
+		final List<String> copy = new ArrayList<>(received);
+		copy.remove("first");
+		return copy;
+	}
+
+	// A goal queued with a long publish delay, and a sibling context's CLOSE listener closes the client: the delayed
+	// publish is cancelled, so it never runs; the goal stays queued.
 	@Test
 	void clientCloseFromACallbackCancelsDelayedWork() throws Exception {
 		final FakeTransport transport = FakeTransport.ok(CONTEXT_JSON);
@@ -2096,6 +2112,70 @@ class ABsmartlyClientTest extends TestUtils {
 		assertEquals(0, transport.requests.stream().filter(r -> "PUT".equals(r.method())).count(),
 				"no delayed publish after close returned");
 		assertEquals(1, waiting.pendingEventCount());
+	}
+
+	// Owner decision 2026-12-18, as documented on ABsmartlyClient.close(): a callback on the client's scheduler queues
+	// a publish, waits until it is due, then closes the client. The due publish was not cancelled, so it runs once the
+	// callback returns.
+	@Test
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+	void aPublishAlreadyDueWhenACallbackClosesTheClientStillRuns() throws Exception {
+		final CompletableFuture<Transport.Request> published = new CompletableFuture<>();
+		final FakeTransport transport = new FakeTransport(request -> {
+			if ("PUT".equals(request.method())) {
+				published.complete(request);
+			}
+			return CompletableFuture.completedFuture(new Transport.Response(200, "OK",
+					"GET".equals(request.method()) ? CONTEXT_JSON.getBytes(StandardCharsets.UTF_8) : new byte[0]));
+		});
+		final ABsmartlyClient client = ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k")
+				.application("a").environment("e").transport(transport).executor(Runnable::run).build();
+		closeables.add(client);
+		final Context sibling = client.context(ContextOptions.builder().unit("session_id", "u2")
+				.publishDelay(Duration.ofMillis(20)).build());
+		final java.util.concurrent.atomic.AtomicBoolean closedFromCallback =
+				new java.util.concurrent.atomic.AtomicBoolean();
+		client.context(ContextOptions.builder().unit("session_id", "u1").refreshInterval(Duration.ofMillis(50))
+				.eventListener(event -> {
+					if ((event.type() == ContextEvent.Type.REFRESH) && closedFromCallback.compareAndSet(false, true)) {
+						sibling.track("due");
+						try {
+							Thread.sleep(200);
+						} catch (final InterruptedException e) {
+							Thread.currentThread().interrupt();
+						}
+						client.close();
+					}
+				}).build());
+		final Transport.Request put = published.get(5, TimeUnit.SECONDS);
+		assertTrue(closedFromCallback.get());
+		assertTrue(new String(put.body(), StandardCharsets.UTF_8).contains("\"name\":\"due\""));
+	}
+
+	public static final class Score {
+		public float score = 2.2693768E21f;
+	}
+
+	// A float property targets as the decimal it publishes, on every JDK (CI runs this on 11, 21 and 25): its text,
+	// 2.2693768E21, is not a Double's on JDK 11, and widening the float would give another number.
+	@Test
+	void aFloatPropertyTargetsOnThePublishedDecimal() throws Exception {
+		final String json = "{\"experiments\":[" + strictAudience(1, "exp_score", "{\\\"eq\\\":[{\\\"var\\\":"
+				+ "\\\"score\\\"},{\\\"value\\\":2.2693768E21}]}") + "]}";
+		final FakeTransport withObject = FakeTransport.ok(json);
+		try (Context context = client(withObject).context(SESSION)) {
+			context.setAttributes(new Score());
+			assertEquals(1, context.treatment("exp_score"));
+			assertEquals(0, new java.math.BigDecimal("2.2693768E21")
+					.compareTo(new java.math.BigDecimal(context.attribute("score").toString())));
+		}
+		final FakeTransport withMap = FakeTransport.ok(json);
+		try (Context context = client(withMap).context(SESSION)) {
+			context.setAttributes(Map.of("score", 2.2693768E21));
+			assertEquals(1, context.treatment("exp_score"));
+		}
+		assertTrue(putBody(withObject).contains("{\"name\":\"score\",\"value\":2.2693768E21,"),
+				putBody(withObject));
 	}
 
 	// A manual executor delivers only when the test runs its tasks: the GOAL is admitted, the client closes, and only

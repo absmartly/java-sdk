@@ -260,7 +260,9 @@ public final class Context implements AutoCloseable {
 	 * Adds a listener for this context's events; the client's listeners receive them too, after this context's.
 	 * Listeners are called synchronously, on the thread that raised the event, as 1.x called its ContextEventLogger:
 	 * READY, REFRESH, ERROR and CLOSE after the matching future completes, so a listener may wait on it. A slow
-	 * listener slows the call that raised the event. Close the returned subscription to remove the listener.
+	 * listener slows the call that raised the event. A listener added from inside a callback may or may not receive the
+	 * event being delivered; it receives every event raised after the callback returns. Close the returned subscription
+	 * to remove the listener.
 	 */
 	public Subscription onEvent(final EventListener listener) {
 		return events_.addListener(listener);
@@ -269,7 +271,8 @@ public final class Context implements AutoCloseable {
 	/**
 	 * This context's events as a {@link java.util.concurrent.Flow.Publisher}: best effort, delivered asynchronously on
 	 * the client's executor, never inside the SDK call that raised the event. A subscriber receives only the events
-	 * raised after it subscribes. The stream ends with this context's CLOSE: it admits that event and completes before
+	 * raised after it subscribes; one subscribed from inside a callback may or may not receive the event being
+	 * delivered. The stream ends with this context's CLOSE: it admits that event and completes before
 	 * {@link #closeAsync()} completes, then delivers what it admitted and calls onComplete. Needs Android API 30+; use
 	 * {@link #onEvent(EventListener)} below that.
 	 */
@@ -1181,7 +1184,8 @@ public final class Context implements AutoCloseable {
 	/**
 	 * The blocking form of {@link #closeAsync()}, for try-with-resources. Called from inside an event listener or a
 	 * stream subscriber, it starts the close and returns without waiting for it, so it can never wait on the callback
-	 * it was called from (use {@link #closeAsync()} there to learn the outcome).
+	 * it was called from (use {@link #closeAsync()} there to learn the outcome). A callback must not block waiting for
+	 * another caller's close future or for a stream's onComplete: neither is guaranteed to progress while it waits.
 	 */
 	@Override
 	public void close() {

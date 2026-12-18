@@ -344,8 +344,7 @@ The SDK targets Java 11, so these examples cast explicitly, as in `((ExposureEve
 slow listener slows the call that raised the event (`treatment`, `track`, a publish completion...), so keep them fast;
 an exception a listener throws is logged and ignored. `ReadyEvent`, `RefreshEvent`, `CloseEvent` and the `ErrorEvent`
 of a failed load or refresh reach listeners after the matching future (`readyAsync()`, `refreshAsync()`,
-`closeAsync()`) completes and its continuations have run, so a listener may wait on that future. A listener added
-while an event is being delivered (from a callback) receives the events raised after it, not that one.
+`closeAsync()`) completes and its continuations have run, so a listener may wait on that future.
 
 **Streams** (`client.events()`, `context.events()`) are a best-effort, asynchronous
 `java.util.concurrent.Flow.Publisher<ContextEvent>`, delivered on the client's executor (Android API 30+; use `onEvent`
@@ -362,10 +361,21 @@ below that):
 
 `close()` and `closeAsync()` never wait for stream delivery, as long as the client's executor does not itself wait
 for the tasks it is given (an executor whose `execute()` blocks until the task has run elsewhere makes the caller wait
-for it). Called from inside a listener or a subscriber, `close()`
-starts the close and returns at once (use `closeAsync()` there to learn the outcome), so closing from a callback cannot
-deadlock. `client.close()` called from a callback does not wait for the client's scheduler either, but cancels its
-delayed tasks (a pending automatic publish or refresh), so no SDK work starts after it returns.
+for it). Called from inside a listener or a subscriber, `close()` starts the close and returns at once (use
+`closeAsync()` there to learn the outcome), so closing from a callback cannot deadlock on that close.
+
+Rules for callbacks (listeners, subscribers, and continuations of the SDK's futures):
+
+- **Do not block waiting for another `close()` caller's future, or for a stream's `onComplete`.** The SDK makes no
+  promise that either can make progress while your callback waits, so such a wait may never end. Chain on the future
+  (`thenRun`, `whenComplete`) instead of blocking.
+- **A receiver registered while an event is being delivered may or may not receive that event.** A listener added with
+  `onEvent`, or a subscriber added with `events().subscribe`, from inside a callback is guaranteed only the events raised
+  after the callback returns.
+- **`client.close()` from a callback cancels only the scheduler's delayed tasks.** It does not wait for the client's own
+  scheduler, which may be running the callback. Automatic publishes and refreshes still waiting for their delay are
+  dropped. One whose delay has already expired, queued but not yet started, may still run after `close()` returns. To
+  publish nothing more, close the contexts first.
 
 ### Errors
 

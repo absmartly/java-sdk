@@ -31,8 +31,11 @@ support window.
     context), delivers what it admitted, then calls `onComplete`.
   - `close()` and `closeAsync()` never wait for stream delivery (unless the client's executor's `execute()` itself waits
     for the task); `close()` called from a listener or subscriber starts the close and returns, so it cannot deadlock.
-    `client.close()` from a callback cancels the client's delayed publishes and refreshes instead of waiting for its
-    scheduler.
+  - Callbacks must not block waiting for another `close()` caller's future or for a stream's `onComplete`: neither is
+    guaranteed to progress while they wait. A listener or subscriber registered while an event is being delivered may
+    or may not receive that event.
+  - `client.close()` from a callback does not wait for its scheduler. It cancels the automatic publishes and refreshes
+    still waiting for their delay; one already due but not yet started may still run after it returns.
 - Unchecked `ABsmartlyException` hierarchy (`ContextNotReadyException`, `ContextClosedException`,
   `ContextLoadException`, `UnitAlreadySetException`, `HttpStatusException`, `TransportException`,
   `RequestTimeoutException`, `DecodingException`). Blocking methods throw the cause, never `CompletionException`.
@@ -73,7 +76,9 @@ support window.
 
 - Switchback serving (cluster-defined switchbacks, see [SWITCHBACK.md](SWITCHBACK.md)), as in 1.10.0, and holdouts.
 - `track(goal, Object)` and `setAttributes(Object)` take any object of yours (a POJO, or on Java 16+ a record),
-  serialized by the shaded Jackson (2.13) into exactly the JSON the equivalent `Map` gives. A value that does not map
+  serialized by the shaded Jackson (2.13) into exactly the JSON the equivalent `Map` gives. Audiences and assignment
+  rules see the values that JSON holds: a `byte[]` is its Base64 string, a `Date` its epoch milliseconds, and a number
+  the decimal it is written as (a `float` field compares as its written decimal, the same on every JDK). A value that does not map
   to a JSON object throws `IllegalArgumentException`. The SDK stays compiled for Java 11; CI runs a records test on
   JDK 17 and 21.
 - `setUnit`, `setUnits`, `setAttribute`, `setAttributes`, `setOverride`, `setOverrides`, `setCustomAssignment` and

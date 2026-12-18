@@ -21,7 +21,27 @@ final class EventStream implements Flow.Publisher<ContextEvent> {
 	private static final Logger log = LoggerFactory.getLogger(EventStream.class);
 
 	EventStream(final Executor executor) {
-		this(new SubmissionPublisher<ContextEvent>(offStack(executor), Flow.defaultBufferSize()));
+		final java.util.concurrent.atomic.AtomicBoolean closing = new java.util.concurrent.atomic.AtomicBoolean();
+		publisher_ = new SubmissionPublisher<ContextEvent>(offStack(refusalAfterClose(executor, closing)),
+				Flow.defaultBufferSize());
+		closing_ = closing;
+	}
+
+	// Once the stream is closing, a task the executor refuses (shut down, or saturated) runs on the SDK's own pool:
+	// otherwise SubmissionPublisher.close() stops at the first refused subscriber and the others never get onComplete.
+	// Before that, a refusal reaches submit, which drops the subscriber (logged).
+	private static Executor refusalAfterClose(final Executor executor,
+			final java.util.concurrent.atomic.AtomicBoolean closing) {
+		return task -> {
+			try {
+				executor.execute(task);
+			} catch (final java.util.concurrent.RejectedExecutionException e) {
+				if (!closing.get()) {
+					throw e;
+				}
+				AsyncExecutor.get().execute(task);
+			}
+		};
 	}
 
 	/**
@@ -47,6 +67,7 @@ final class EventStream implements Flow.Publisher<ContextEvent> {
 	// For tests: a publisher that closes between the isClosed check and the offer.
 	EventStream(final SubmissionPublisher<ContextEvent> publisher) {
 		publisher_ = publisher;
+		closing_ = new java.util.concurrent.atomic.AtomicBoolean();
 	}
 
 	@Override
@@ -119,6 +140,20 @@ final class EventStream implements Flow.Publisher<ContextEvent> {
 	// The stream can close between the check and the offer (the owner closing on another thread), when offer throws
 	// IllegalStateException; an event racing the close is dropped, never thrown into treatment() or track().
 	void submit(final ContextEvent event) {
+		synchronized (admission_) {
+			offer(event);
+		}
+	}
+
+	/** Offers the last event and closes the stream, with no other event offered in between. */
+	void submitAndClose(final ContextEvent event) {
+		synchronized (admission_) {
+			offer(event);
+			close();
+		}
+	}
+
+	private void offer(final ContextEvent event) {
 		if (publisher_.isClosed()) {
 			return;
 		}
@@ -148,9 +183,14 @@ final class EventStream implements Flow.Publisher<ContextEvent> {
 	}
 
 	void close() {
+		closing_.set(true);
 		publisher_.close();
 	}
 
 	private final SubmissionPublisher<ContextEvent> publisher_;
+	private final java.util.concurrent.atomic.AtomicBoolean closing_;
+	// Orders offers and the close, so an event offered by another thread cannot follow the last one; delivery itself
+	// runs off the offering thread, so nothing waits on a subscriber while holding it.
+	private final Object admission_ = new Object();
 	private final AtomicInteger droppedCount_ = new AtomicInteger();
 }

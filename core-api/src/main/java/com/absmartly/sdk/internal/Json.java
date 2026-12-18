@@ -119,9 +119,9 @@ public final class Json {
 	}
 
 	// A JSON value as Maps, Lists, Strings, Booleans, numbers and null, with every number written back exactly as it
-	// was read: a decimal is a Double when that Double writes the same text (10.5), else a Float when that does (a
-	// float field such as 2.2693768E21), else a BigDecimal (1.10, 12345678901234567.89); an integer is an Integer, Long
-	// or BigInteger, as Jackson reads it. So the value publishes as the same JSON it came from.
+	// was read and compared as the number it spells: a decimal is a Double when that Double writes the same text
+	// (10.5), else an ExactDecimal (1.10, 12345678901234567.89, a float field's 2.2693768E21); an integer is an
+	// Integer, Long or BigInteger, as Jackson reads it. So the value publishes as the same JSON it came from.
 	private static Object readExact(final com.fasterxml.jackson.core.JsonParser parser) throws IOException {
 		switch (parser.currentToken()) {
 		case START_OBJECT: {
@@ -150,12 +150,9 @@ public final class Json {
 			if (Double.isFinite(asDouble) && Double.toString(asDouble).equals(text)) {
 				return asDouble;
 			}
-			// A float field: Jackson wrote Float.toString, which a Double does not reproduce (2.2693768E21).
-			final float asFloat = (float) asDouble;
-			if (Float.isFinite(asFloat) && Float.toString(asFloat).equals(text)) {
-				return asFloat;
-			}
-			return parser.getDecimalValue();
+			// The exact decimal, written back as the same text: targeting compares the number the JSON says, on every
+			// JDK. (A float field's text, 2.2693768E21, is not a Double's on JDK 11 and would widen to another double.)
+			return new ExactDecimal(text);
 		}
 		case VALUE_TRUE:
 			return Boolean.TRUE;
@@ -166,6 +163,26 @@ public final class Json {
 		default:
 			throw new IOException("Unexpected JSON token " + parser.currentToken());
 		}
+	}
+
+	/**
+	 * A decimal read from JSON that writes back as the exact text it was read from (a plain BigDecimal would write
+	 * 2.2693768E21 as 2.2693768E+21), while comparing, converting and hashing as the BigDecimal it spells.
+	 */
+	static final class ExactDecimal extends java.math.BigDecimal {
+		private static final long serialVersionUID = 1L;
+
+		ExactDecimal(final String text) {
+			super(text);
+			text_ = text;
+		}
+
+		@Override
+		public String toString() {
+			return text_;
+		}
+
+		private final String text_;
 	}
 
 	/** Converts a parsed JSON value (maps, lists, strings, numbers, booleans) to {@code type}. */

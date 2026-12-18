@@ -154,7 +154,8 @@ public final class ABsmartlyClient implements AutoCloseable {
 	/**
 	 * Adds a listener for the events of every context this client creates. Listeners are called synchronously, on the
 	 * thread that raised the event, after the context's own listeners, as 1.x called its ContextEventLogger: a slow
-	 * listener slows that call. A listener added from inside a callback receives the events raised after it is added.
+	 * listener slows that call. A listener added from inside a callback may or may not receive the event being
+	 * delivered; it receives every event raised after the callback returns.
 	 */
 	public Subscription onEvent(final EventListener listener) {
 		return events_.addListener(listener);
@@ -162,10 +163,11 @@ public final class ABsmartlyClient implements AutoCloseable {
 
 	/**
 	 * The events of every context this client creates, as a {@link Flow.Publisher}: best effort, delivered
-	 * asynchronously on the client's executor. A subscriber receives only the events raised after it subscribes; one
-	 * that falls more than {@link Flow#defaultBufferSize()} events behind loses the newest (logged). Once
-	 * {@link #close()} starts, the stream admits no new event, delivers the ones it admitted before, then calls
-	 * onComplete. Needs Android API 30+; use {@link #onEvent(EventListener)} below that.
+	 * asynchronously on the client's executor. A subscriber receives only the events raised after it subscribes (one
+	 * subscribed from inside a callback may or may not receive the event being delivered); one that falls more than
+	 * {@link Flow#defaultBufferSize()} events behind loses the newest (logged). Once {@link #close()} starts, the
+	 * stream admits no new event, delivers the ones it admitted before, then calls onComplete. Needs Android API 30+;
+	 * use {@link #onEvent(EventListener)} below that.
 	 */
 	public Flow.Publisher<ContextEvent> events() {
 		return events_.stream();
@@ -186,9 +188,11 @@ public final class ABsmartlyClient implements AutoCloseable {
 	 * Closes the transport (when the client created it) and the scheduler (when the client created it), and completes
 	 * {@link #events()}: from now on the stream admits no new event, from any context, and calls onComplete once the
 	 * events admitted before are delivered. Never waits for that delivery, and may be called from inside a listener or
-	 * a subscriber; there it does not wait for the scheduler it created either, but cancels its delayed tasks, so no
-	 * automatic publish or refresh starts after it returns. Open contexts are not closed: close them first so their
-	 * pending events are published. Idempotent.
+	 * a subscriber; there it does not wait for the scheduler it created either, but cancels the automatic publishes and
+	 * refreshes still waiting for their delay. One already due but not yet started may still run after it returns:
+	 * close the contexts first to publish nothing more. A callback must not block waiting for another close() caller or
+	 * for the stream's onComplete; neither is guaranteed to progress while it waits. Open contexts are not closed:
+	 * close them first so their pending events are published. Idempotent.
 	 */
 	@Override
 	public void close() {

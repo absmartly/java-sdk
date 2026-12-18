@@ -95,8 +95,7 @@ final class EventDispatcher {
 	/**
 	 * Raises an event on the calling thread: offers it to this scope's and the parent scopes' streams that still admit
 	 * events (delivered asynchronously, best effort), then calls the listeners of this scope and then of the parent
-	 * scopes synchronously, as 1.x called its ContextEventLogger. The listeners are those registered when delivery to
-	 * them starts: one registered by a listener of this event does not receive it.
+	 * scopes synchronously, as 1.x called its ContextEventLogger.
 	 */
 	void dispatch(final Context context, final ContextEventLogger.EventType type, final @Nullable Object data) {
 		if (!hasReceivers()) {
@@ -114,8 +113,21 @@ final class EventDispatcher {
 	 */
 	Runnable close(final Context context) {
 		final ContextEvent event = toEvent(context, ContextEventLogger.EventType.Close, null);
-		submitToStreams(event);
-		closeStream();
+		final Object stream;
+		synchronized (this) {
+			streamClosed_ = true;
+			stream = stream_;
+		}
+		if (stream != null) {
+			try {
+				((EventStream) stream).submitAndClose(event);
+			} catch (final RuntimeException e) {
+				log.warn("ABsmartly event stream could not complete on close: {}", e.toString());
+			}
+		}
+		if (parent_ != null) {
+			parent_.submitToStreams(event);
+		}
 		return () -> notifyListeners(event);
 	}
 
@@ -128,16 +140,14 @@ final class EventDispatcher {
 		}
 	}
 
+	// Each scope's listeners as its CopyOnWriteArrayList iterator snapshots them when delivery to that scope starts; a
+	// listener registered while an event is being delivered may or may not receive it (see onEvent).
 	private void notifyListeners(final ContextEvent event) {
-		final List<Object[]> scopes = new ArrayList<Object[]>(2);
 		for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
-			scopes.add(scope.listeners_.toArray());
-		}
-		for (final Object[] listeners : scopes) {
-			for (final Object listener : listeners) {
+			for (final EventListener listener : scope.listeners_) {
 				enterCallback();
 				try {
-					((EventListener) listener).onEvent(event);
+					listener.onEvent(event);
 				} catch (final RuntimeException e) {
 					log.error("ABsmartly event listener threw on {}", event.type(), e);
 				} finally {
