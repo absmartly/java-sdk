@@ -119,9 +119,9 @@ public final class Json {
 	}
 
 	// A JSON value as Maps, Lists, Strings, Booleans, numbers and null, with every number written back exactly as it
-	// was read: a decimal is a Double when that Double writes the same text (10.5), else a BigDecimal (1.10,
-	// 12345678901234567.89); an integer is an Integer, Long or BigInteger, as Jackson reads it. So the value publishes
-	// as the same JSON it came from.
+	// was read: a decimal is a Double when that Double writes the same text (10.5), else a Float when that does (a
+	// float field such as 2.2693768E21), else a BigDecimal (1.10, 12345678901234567.89); an integer is an Integer, Long
+	// or BigInteger, as Jackson reads it. So the value publishes as the same JSON it came from.
 	private static Object readExact(final com.fasterxml.jackson.core.JsonParser parser) throws IOException {
 		switch (parser.currentToken()) {
 		case START_OBJECT: {
@@ -147,8 +147,15 @@ public final class Json {
 		case VALUE_NUMBER_FLOAT: {
 			final String text = parser.getText();
 			final double asDouble = parser.getDoubleValue();
-			return (Double.isFinite(asDouble) && Double.toString(asDouble).equals(text)) ? (Object) asDouble
-					: parser.getDecimalValue();
+			if (Double.isFinite(asDouble) && Double.toString(asDouble).equals(text)) {
+				return asDouble;
+			}
+			// A float field: Jackson wrote Float.toString, which a Double does not reproduce (2.2693768E21).
+			final float asFloat = (float) asDouble;
+			if (Float.isFinite(asFloat) && Float.toString(asFloat).equals(text)) {
+				return asFloat;
+			}
+			return parser.getDecimalValue();
 		}
 		case VALUE_TRUE:
 			return Boolean.TRUE;

@@ -2233,6 +2233,8 @@ class ABsmartlyClientTest extends TestUtils {
 		public float ratio = 0.1f;
 		public long big = Long.MAX_VALUE;
 		public java.math.BigInteger huge = new java.math.BigInteger("123456789012345678901234567890");
+		public float largeFloat = 2.2693768E21f;
+		public String padded = "  spaced  ";
 	}
 
 	// Numbers keep their exact JSON: a BigDecimal is not rounded through a Double.
@@ -2249,6 +2251,8 @@ class ABsmartlyClientTest extends TestUtils {
 		map.put("ratio", 0.1f);
 		map.put("big", Long.MAX_VALUE);
 		map.put("huge", new java.math.BigInteger("123456789012345678901234567890"));
+		map.put("largeFloat", 2.2693768E21f);
+		map.put("padded", "  spaced  ");
 		final FakeTransport withMap = FakeTransport.ok(CONTEXT_JSON);
 		try (Context context = client(withMap).context(SESSION)) {
 			context.track("g", map);
@@ -2260,6 +2264,7 @@ class ABsmartlyClientTest extends TestUtils {
 		context.setAttributes(new Amounts());
 		assertEquals(10.5, context.attribute("rate"));
 		assertEquals(new java.math.BigDecimal("12345678901234567.89"), context.attribute("total"));
+		assertEquals("  spaced  ", context.attribute("padded"));
 	}
 
 	@Test
