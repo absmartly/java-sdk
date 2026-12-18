@@ -28,48 +28,60 @@ public final class JsonValues {
 
 	/**
 	 * A value as handed back to the caller: the same as stored, except that an SDK-internal exact decimal (from a
-	 * caller's object, see Json.toObject) becomes a plain BigDecimal, also inside maps and lists.
+	 * caller's object, see Json.toObject) becomes a plain BigDecimal, also inside maps and lists. A cyclic value (not
+	 * JSON, kept as given) is returned as it is.
 	 */
 	public static @Nullable Object publicValue(final @Nullable Object value) {
+		if (!containsExactDecimal(value, new IdentityHashMap<Object, Boolean>())) {
+			return value;
+		}
+		return unwrap(value);
+	}
+
+	// Only reached when the value holds an ExactDecimal; only the SDK's acyclic copies of a caller's object do.
+	private static @Nullable Object unwrap(final @Nullable Object value) {
 		if (value instanceof Json.ExactDecimal) {
 			return new java.math.BigDecimal(value.toString());
-		}
-		if (!containsExactDecimal(value)) {
-			return value;
 		}
 		if (value instanceof Map) {
 			final Map<Object, @Nullable Object> result = new LinkedHashMap<Object, @Nullable Object>();
 			for (final Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
-				result.put(entry.getKey(), publicValue(entry.getValue()));
+				result.put(entry.getKey(), unwrap(entry.getValue()));
 			}
 			return Collections.unmodifiableMap(result);
 		}
-		final List<@Nullable Object> result = new ArrayList<@Nullable Object>(((List<?>) value).size());
-		for (final Object item : (List<?>) value) {
-			result.add(publicValue(item));
+		if (value instanceof List) {
+			final List<@Nullable Object> result = new ArrayList<@Nullable Object>(((List<?>) value).size());
+			for (final Object item : (List<?>) value) {
+				result.add(unwrap(item));
+			}
+			return Collections.unmodifiableList(result);
 		}
-		return Collections.unmodifiableList(result);
+		return value;
 	}
 
-	// Only the SDK's own acyclic copies hold an ExactDecimal, so this recursion terminates.
-	private static boolean containsExactDecimal(final @Nullable Object value) {
+	private static boolean containsExactDecimal(final @Nullable Object value,
+			final IdentityHashMap<Object, Boolean> ancestors) {
 		if (value instanceof Json.ExactDecimal) {
 			return true;
 		}
-		if (value instanceof Map) {
-			for (final Object item : ((Map<?, ?>) value).values()) {
-				if (containsExactDecimal(item)) {
-					return true;
-				}
-			}
-		} else if (value instanceof List) {
-			for (final Object item : (List<?>) value) {
-				if (containsExactDecimal(item)) {
-					return true;
-				}
-			}
+		if (!(value instanceof Map) && !(value instanceof List)) {
+			return false;
 		}
-		return false;
+		if (ancestors.put(value, Boolean.TRUE) != null) {
+			return false;
+		}
+		try {
+			final Iterable<?> items = (value instanceof Map) ? ((Map<?, ?>) value).values() : (List<?>) value;
+			for (final Object item : items) {
+				if (containsExactDecimal(item, ancestors)) {
+					return true;
+				}
+			}
+			return false;
+		} finally {
+			ancestors.remove(value);
+		}
 	}
 
 	public static @Nullable Object snapshotValue(final @Nullable Object value) {

@@ -2040,6 +2040,54 @@ class ABsmartlyClientTest extends TestUtils {
 		}
 	}
 
+	// Records what is offered; its close() signals and then waits a moment before closing, widening the gap between
+	// the last offer and the seal.
+	static final class SlowClosePublisher extends java.util.concurrent.SubmissionPublisher<ContextEvent> {
+		SlowClosePublisher(final List<ContextEvent.Type> offered, final CountDownLatch closing) {
+			super(Runnable::run, Flow.defaultBufferSize());
+			offered_ = offered;
+			closing_ = closing;
+		}
+
+		@Override
+		public int offer(final ContextEvent item,
+				final BiPredicate<Subscriber<? super ContextEvent>, ? super ContextEvent> drop) {
+			offered_.add(item.type());
+			return super.offer(item, drop);
+		}
+
+		@Override
+		public void close() {
+			closing_.countDown();
+			try {
+				Thread.sleep(300);
+			} catch (final InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+			super.close();
+		}
+
+		private final List<ContextEvent.Type> offered_;
+		private final CountDownLatch closing_;
+	}
+
+	// A submit from another thread while the stream is being sealed after its last event: it is not offered.
+	@Test
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+	void nothingIsOfferedWhileTheStreamIsBeingSealed() throws Exception {
+		final ABsmartlyClient client = client(FakeTransport.ok(CONTEXT_JSON));
+		final Context context = client.context(SESSION);
+		final CountDownLatch closing = new CountDownLatch(1);
+		final List<ContextEvent.Type> offered = Collections.synchronizedList(new ArrayList<>());
+		final EventStream stream = new EventStream(new SlowClosePublisher(offered, closing));
+		final CompletableFuture<Void> last = CompletableFuture
+				.runAsync(() -> stream.submitAndClose(new CloseEvent(context, 0)));
+		assertTrue(closing.await(5, TimeUnit.SECONDS));
+		stream.submit(new GoalEvent(context, 1, new Goal("late", 1, null)));
+		last.get(5, TimeUnit.SECONDS);
+		assertEquals(List.of(ContextEvent.Type.CLOSE), offered);
+	}
+
 	// Records what is offered, and holds the offer of CLOSE until released.
 	static final class HoldingPublisher extends java.util.concurrent.SubmissionPublisher<ContextEvent> {
 		HoldingPublisher(final List<ContextEvent.Type> offered, final CountDownLatch offering,
@@ -2277,6 +2325,27 @@ class ABsmartlyClientTest extends TestUtils {
 		final Transport.Request put = published.get(5, TimeUnit.SECONDS);
 		assertTrue(closedFromCallback.get());
 		assertTrue(new String(put.body(), StandardCharsets.UTF_8).contains("\"name\":\"due\""));
+	}
+
+	// A cyclic map is not JSON: reading it back, and delivering a goal with it, behaves as before the decimal
+	// unwrapping (no StackOverflowError); publishing it still fails to encode.
+	@Test
+	void aCyclicValueIsReturnedAsItIs() {
+		final ABsmartlyClient client = inlineClient(FakeTransport.ok(CONTEXT_JSON));
+		final Context context = client.newContext(SESSION);
+		final Map<String, Object> cyclic = new java.util.HashMap<>();
+		cyclic.put("self", cyclic);
+		final List<GoalEvent> goals = Collections.synchronizedList(new ArrayList<>());
+		context.onEvent(event -> {
+			if (event instanceof GoalEvent) {
+				goals.add((GoalEvent) event);
+			}
+		});
+		context.setAttribute("cyclic", cyclic);
+		assertNotNull(context.attribute("cyclic"));
+		assertNotNull(context.attributes().get("cyclic"));
+		context.track("goal", cyclic);
+		assertEquals(1, goals.size());
 	}
 
 	public static final class Zero {

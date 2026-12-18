@@ -81,8 +81,8 @@ support window.
   the decimal it is written as. A `float` field's written decimal is the JDK's `Float.toString`, which can differ
   between JDKs (`2.2856919E9` on 11, `2.285692E9` on 21), so for targeting on exact values prefer `double` or
   `BigDecimal` fields. `attribute()`, `attributes()` and goal properties return such decimals as plain `BigDecimal`. A
-  value that does not map to a JSON object throws `IllegalArgumentException`. The SDK stays compiled for Java 11; CI runs a
-  records test on JDK 17 and 21.
+  value that does not map to a JSON object throws `IllegalArgumentException`. The SDK stays compiled for Java 11; CI
+  runs a records test on JDK 17 and 21.
 - `setUnit`, `setUnits`, `setAttribute`, `setAttributes`, `setOverride`, `setOverrides`, `setCustomAssignment` and
   `setCustomAssignments` return the context, for chaining.
 - Typed variables: `variable(key, default)` typed by the default, `variable(key, Class, default)` mapping JSON objects

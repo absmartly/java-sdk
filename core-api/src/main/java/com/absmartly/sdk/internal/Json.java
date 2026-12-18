@@ -171,7 +171,7 @@ public final class Json {
 	 * A decimal read from JSON that writes back as the exact text it was read from (a plain BigDecimal would write
 	 * 2.2693768E21 as 2.2693768E+21), while comparing, converting and hashing as the BigDecimal it spells.
 	 */
-	public static final class ExactDecimal extends java.math.BigDecimal {
+	static final class ExactDecimal extends java.math.BigDecimal {
 		private static final long serialVersionUID = 1L;
 
 		ExactDecimal(final String text) {

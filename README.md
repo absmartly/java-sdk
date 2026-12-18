@@ -369,9 +369,9 @@ Rules for callbacks (listeners, subscribers, and continuations of the SDK's futu
 - **Do not block waiting for another `close()` caller's future, or for a stream's `onComplete`.** The SDK makes no
   promise that either can make progress while your callback waits, so such a wait may never end. Chain on the future
   (`thenRun`, `whenComplete`) instead of blocking.
-- **A receiver registered while an event is being delivered may or may not receive that event.** A listener added with
-  `onEvent`, or a subscriber added with `events().subscribe`, from inside a callback is guaranteed only the events raised
-  after the callback returns.
+- **A receiver registered while an event is being delivered may or may not receive that event.** A listener added
+  with `onEvent`, or a subscriber added with `events().subscribe`, from inside a callback is guaranteed only the events
+  raised after the callback returns.
 - **`client.close()` from a callback cancels only the scheduler's delayed tasks.** It does not wait for the client's own
   scheduler, which may be running the callback. Automatic publishes and refreshes still waiting for their delay are
   dropped. One whose delay has already expired, queued but not yet started, may still run after `close()` returns. To
