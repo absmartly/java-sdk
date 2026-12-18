@@ -216,7 +216,7 @@ Map<String, Integer> overrides = context.overrides();
 ```java
 context.setAttribute("user_agent", userAgent);
 context.setAttributes(Map.of("customer_age", "new_customer", "plan", "pro"));
-context.setAttributes(profile);                     // any object: each property becomes an attribute
+context.setAttributes(profile);                     // any object: each JSON property becomes an attribute
 Object plan = context.attribute("plan");
 
 // The setters return the context, so they chain:

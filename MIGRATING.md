@@ -217,7 +217,11 @@ instead of a `CompletionException` wrapping it.
 
 ### Events
 
-`ContextEventLogger` (one callback with an `EventType` and an untyped `Object`) becomes typed events.
+`ContextEventLogger` (one callback with an `EventType` and an untyped `Object`) becomes typed events. Listeners
+(`onEvent`) keep the 1.x timing: they are called synchronously, on the thread that raised the event, and READY,
+REFRESH, ERROR and CLOSE after their future completes. Streams (`events()`) are new: best effort, asynchronous, and a
+subscriber gets only the events raised after it subscribes. `close()` called from a listener or a subscriber starts
+the close and returns without waiting for it.
 
 | 1.x `EventType` | 1.x `data` | 2.0 event | 2.0 payload |
 |---|---|---|---|

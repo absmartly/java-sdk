@@ -49,6 +49,7 @@ import com.absmartly.sdk.internal.json.GoalAchievement;
 import com.absmartly.sdk.internal.json.PublishPayload;
 import com.absmartly.sdk.internal.json.Unit;
 
+@org.junit.jupiter.api.Timeout(value = 60, threadMode = org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD)
 class ContextTest extends TestUtils {
 	final Map<String, String> units = mapOf(
 			"session_id", "e791e240fcd3df7d238cfc285f475e8152fcc0ec",

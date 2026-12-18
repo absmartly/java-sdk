@@ -655,10 +655,11 @@ public final class Context implements AutoCloseable {
 	}
 
 	/**
-	 * Sets the attributes of an object of your own (a POJO, or on Java 16+ a record): each property becomes an
-	 * attribute with exactly the value the equivalent {@code Map} would give, as the SDK's JSON mapping reads it
-	 * (public fields and getters, or record components). A {@code Map} is used as it is. Throws
-	 * {@link IllegalArgumentException} if the object does not map to a JSON object. Returns this context.
+	 * Sets the attributes of an object of your own (a POJO, or on Java 16+ a record): it is converted to its JSON
+	 * object (public fields and getters, or record components), and each property becomes an attribute holding the
+	 * JSON value, so a date is its epoch milliseconds, an enum its name and an array a list, exactly as they publish. A
+	 * {@code Map} with String keys is used as it is. Throws {@link IllegalArgumentException} if the object does not map
+	 * to a JSON object. Returns this context.
 	 */
 	public Context setAttributes(final Object attributes) {
 		return setAttributes(Json.toObject(attributes, "Attributes must be of type object."));

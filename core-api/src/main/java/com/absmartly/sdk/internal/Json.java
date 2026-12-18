@@ -95,6 +95,11 @@ public final class Json {
 	@SuppressWarnings("unchecked")
 	public static java.util.Map<String, Object> toObject(final Object value, final String notAnObject) {
 		if (value instanceof java.util.Map) {
+			for (final Object key : ((java.util.Map<?, ?>) value).keySet()) {
+				if (!(key instanceof String)) {
+					throw new IllegalArgumentException(notAnObject);
+				}
+			}
 			return (java.util.Map<String, Object>) value;
 		}
 		final Object converted;

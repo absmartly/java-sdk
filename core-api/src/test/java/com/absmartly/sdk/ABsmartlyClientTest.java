@@ -1617,7 +1617,7 @@ class ABsmartlyClientTest extends TestUtils {
 
 	@Test
 	void listenersRunSynchronouslyOnTheRaisingThread() {
-		final ABsmartlyClient client = client(FakeTransport.ok(CONTEXT_JSON));
+		final ABsmartlyClient client = inlineClient(FakeTransport.ok(CONTEXT_JSON));
 		final Context context = client.context(SESSION);
 		final List<String> calls = Collections.synchronizedList(new ArrayList<>());
 		context.onEvent(event -> calls.add("context " + event.type() + " " + Thread.currentThread().getName()));
@@ -1794,15 +1794,44 @@ class ABsmartlyClientTest extends TestUtils {
 		assertEquals(List.of(ContextEvent.Type.READY, ContextEvent.Type.CLOSE), listened);
 	}
 
-	// Jervasion round 21, probe 3: once the client closes, its stream admits no new event, from any context; what it
-	// admitted before is delivered, then onComplete.
+	// Jervasion round 21, probe 3: a readiness continuation closes the client, then a sibling context tracks a goal.
+	// Once the client closes, its stream admits no new event, from any context; READY, raised after the continuation,
+	// is not admitted either.
 	@Test
 	void aClosedClientStreamAdmitsNoNewEvents() throws InterruptedException {
-		final ABsmartlyClient client = client(FakeTransport.ok(CONTEXT_JSON));
+		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
+		final AtomicInteger gets = new AtomicInteger();
+		final ABsmartlyClient client = inlineClient(new FakeTransport(request -> {
+			if (!"GET".equals(request.method())) {
+				return CompletableFuture.completedFuture(new Transport.Response(200, "OK", new byte[0]));
+			}
+			return (gets.incrementAndGet() == 1) ? CompletableFuture.completedFuture(
+					new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8))) : get;
+		}));
+		final Context sibling = client.context(ContextOptions.builder().unit("session_id", "u2")
+				.publishDelay(Duration.ofMillis(-1)).build());
+		final Context context = client.newContext(SESSION);
+		final Recorder recorder = new Recorder();
+		client.events().subscribe(recorder);
+		final CompletableFuture<Void> closed = context.readyAsync().thenAccept(c -> {
+			client.close();
+			sibling.track("after");
+		});
+		get.complete(new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
+
+		assertTrue(closed.isDone());
+		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		assertEquals(List.of(), recorder.types);
+		assertEquals(1, sibling.pendingEventCount(), "the goal is still queued for publish");
+	}
+
+	@Test
+	void aClosedClientStreamDeliversWhatItAdmittedBefore() throws InterruptedException {
+		final ABsmartlyClient client = inlineClient(FakeTransport.ok(CONTEXT_JSON));
 		final Context first = client.context(SESSION);
 		final Context second = client.context(ContextOptions.builder().unit("session_id", "u2")
 				.publishDelay(Duration.ofMillis(-1)).build());
-		final Recorder recorder = new Recorder(true);
+		final Recorder recorder = new Recorder();
 		client.events().subscribe(recorder);
 		first.track("before");
 		client.close();
@@ -1811,7 +1840,60 @@ class ABsmartlyClientTest extends TestUtils {
 
 		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
 		assertEquals(List.of(ContextEvent.Type.GOAL), recorder.types);
-		assertEquals(1, second.pendingEventCount(), "the goal is still queued for publish");
+	}
+
+	// A subscriber that closes the context from onNext, on an inline executor: the publish that close() starts can only
+	// complete after the subscriber returns, so close() must not wait for it.
+	@Test
+	@Timeout(value = 10)
+	void closeFromASubscriberDoesNotWaitForWorkItsCallerMustFinish() throws Exception {
+		final CompletableFuture<Transport.Response> put = new CompletableFuture<>();
+		final ABsmartlyClient client = inlineClient(new FakeTransport(request -> "PUT".equals(request.method()) ? put
+				: CompletableFuture.completedFuture(
+						new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)))));
+		final Context context = client.context(SESSION);
+		context.events().subscribe(new Flow.Subscriber<ContextEvent>() {
+			@Override
+			public void onSubscribe(final Flow.Subscription subscription) {
+				subscription.request(Long.MAX_VALUE);
+			}
+
+			@Override
+			public void onNext(final ContextEvent item) {
+				if (item.type() == ContextEvent.Type.GOAL) {
+					item.context().close();
+				}
+			}
+
+			@Override
+			public void onError(final Throwable throwable) {}
+
+			@Override
+			public void onComplete() {}
+		});
+		context.track("goal");
+		assertEquals(ContextState.CLOSING, context.state());
+		put.complete(new Transport.Response(200, "OK", new byte[0]));
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(ContextState.CLOSED, context.state());
+	}
+
+	// A REFRESH listener runs on the client's own scheduler thread: closing the client from it must not wait for that
+	// scheduler to terminate.
+	@Test
+	@Timeout(value = 10)
+	void clientCloseFromASchedulerCallbackDoesNotWaitForTheScheduler() throws Exception {
+		final ABsmartlyClient client = inlineClient(FakeTransport.ok(CONTEXT_JSON));
+		final CompletableFuture<Long> closeMillis = new CompletableFuture<>();
+		client.context(ContextOptions.builder().unit("session_id", "u1").refreshInterval(Duration.ofMillis(50))
+				.eventListener(event -> {
+					if ((event.type() == ContextEvent.Type.REFRESH) && !closeMillis.isDone()) {
+						final long start = System.nanoTime();
+						client.close();
+						closeMillis.complete(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+					}
+				}).build());
+		assertTrue(closeMillis.get(5, TimeUnit.SECONDS) < 1000, "close() returned without awaiting the scheduler");
 	}
 
 	@Test
@@ -1840,6 +1922,41 @@ class ABsmartlyClientTest extends TestUtils {
 		}).build());
 		get.complete(new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
 		assertEquals(1, waited.size(), "READY reached the listener, which waited on the completed future");
+	}
+
+	public static class Base {
+		public String kind = "base";
+	}
+
+	public static final class Sub extends Base {
+		public int extra = 7;
+	}
+
+	public static final class WithSupertypeField {
+		public Base item = new Sub();
+	}
+
+	@Test
+	void anObjectWithASupertypeFieldPublishesItsRuntimeProperties() throws Exception {
+		final FakeTransport withObject = FakeTransport.ok(CONTEXT_JSON);
+		try (Context context = client(withObject).context(SESSION)) {
+			context.track("g", new WithSupertypeField());
+		}
+		final FakeTransport withMap = FakeTransport.ok(CONTEXT_JSON);
+		try (Context context = client(withMap).context(SESSION)) {
+			context.track("g", Map.of("item", Map.of("kind", "base", "extra", 7)));
+		}
+		// Compared as parsed JSON: the nested Map.of has no defined key order.
+		assertEquals(goalProperties(withMap), goalProperties(withObject));
+	}
+
+	@Test
+	void aMapWithNonStringKeysIsNotAJsonObject() {
+		final Context context = client(FakeTransport.ok(CONTEXT_JSON)).newContext(SESSION);
+		assertEquals("Goal 'g' properties must be of type object.", assertThrows(IllegalArgumentException.class,
+				() -> context.track("g", (Object) Map.of(1, "one"))).getMessage());
+		assertEquals("Attributes must be of type object.", assertThrows(IllegalArgumentException.class,
+				() -> context.setAttributes((Object) Map.of(1, "one"))).getMessage());
 	}
 
 	public static final class Purchase {
@@ -1906,6 +2023,14 @@ class ABsmartlyClientTest extends TestUtils {
 		assertEquals(3, context.attribute("seats"));
 		assertEquals(Integer.valueOf(2), context.override("exp_test_abc"));
 		assertEquals(Integer.valueOf(0), context.customAssignment("exp_test_not_eligible"));
+	}
+
+	private static com.fasterxml.jackson.databind.JsonNode goalProperties(final FakeTransport transport)
+			throws java.io.IOException {
+		final Transport.Request put = transport.requests.stream().filter(r -> "PUT".equals(r.method())).findFirst()
+				.orElseThrow();
+		return new com.fasterxml.jackson.databind.ObjectMapper().readTree(put.body()).get("goals").get(0)
+				.get("properties");
 	}
 
 	private static String putBody(final FakeTransport transport) {
