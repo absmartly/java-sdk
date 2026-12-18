@@ -15,10 +15,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Flow;
+import java.util.concurrent.Flow.Subscriber;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiPredicate;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -1952,8 +1954,8 @@ class ABsmartlyClientTest extends TestUtils {
 		assertThrows(NullPointerException.class, () -> context.events().subscribe(null));
 	}
 
-	// The context stream ends with CLOSE and completes no later than the close future: a continuation chained on that
-	// future sees the stream already sealed.
+	// The context stream ends with CLOSE and completes no later than the close future: a subscriber added by a
+	// continuation of that future is completed at once and gets no events.
 	@Test
 	void theContextStreamIsSealedWhenTheCloseFutureCompletes() throws Exception {
 		final CompletableFuture<Transport.Response> put = new CompletableFuture<>();
@@ -1963,13 +1965,135 @@ class ABsmartlyClientTest extends TestUtils {
 		final Context context = client.context(SESSION);
 		final Recorder recorder = new Recorder(true);
 		context.events().subscribe(recorder);
+		final Recorder late = new Recorder(true);
 		context.track("goal");
-		final CompletableFuture<Void> closed = context.closeAsync().thenRun(() -> context.refreshAsync());
+		final CompletableFuture<Void> closed = context.closeAsync().thenRun(() -> context.events().subscribe(late));
 		put.complete(new Transport.Response(200, "OK", new byte[0]));
-		closed.exceptionally(e -> null).get(5, TimeUnit.SECONDS);
+		closed.get(5, TimeUnit.SECONDS);
 		awaitCompleted(recorder);
+		awaitCompleted(late);
 		assertEquals(List.of(ContextEvent.Type.GOAL, ContextEvent.Type.PUBLISH, ContextEvent.Type.CLOSE),
 				recorder.types);
+		assertEquals(List.of(), late.types);
+	}
+
+	// A client subscriber gets each context's CLOSE.
+	@Test
+	void theClientStreamReceivesEachContextsClose() throws Exception {
+		final ABsmartlyClient client = inlineClient(FakeTransport.ok(CONTEXT_JSON));
+		final Context context = client.context(SESSION);
+		final Recorder recorder = new Recorder(true);
+		client.events().subscribe(recorder);
+		context.close();
+		awaitStreamed(recorder.types, 1);
+		assertEquals(List.of(ContextEvent.Type.CLOSE), recorder.types);
+	}
+
+	// An executor that refuses every task once the stream closes: each subscriber still gets onComplete.
+	@Test
+	void everySubscriberIsCompletedWhenTheExecutorRefusesOnClose() throws Exception {
+		final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
+		final java.util.concurrent.atomic.AtomicBoolean refuse = new java.util.concurrent.atomic.AtomicBoolean();
+		try {
+			final EventStream stream = new EventStream(command -> {
+				if (refuse.get()) {
+					throw new java.util.concurrent.RejectedExecutionException("shut down");
+				}
+				pool.execute(command);
+			});
+			final Recorder first = new Recorder();
+			final Recorder second = new Recorder();
+			final java.util.concurrent.Phaser subscribed = new java.util.concurrent.Phaser(1);
+			for (final Recorder recorder : List.of(first, second)) {
+				subscribed.register();
+				stream.subscribe(new Flow.Subscriber<ContextEvent>() {
+					@Override
+					public void onSubscribe(final Flow.Subscription subscription) {
+						recorder.onSubscribe(subscription);
+						subscribed.arriveAndDeregister();
+					}
+
+					@Override
+					public void onNext(final ContextEvent item) {
+						recorder.onNext(item);
+					}
+
+					@Override
+					public void onError(final Throwable throwable) {
+						recorder.onError(throwable);
+					}
+
+					@Override
+					public void onComplete() {
+						recorder.onComplete();
+					}
+				});
+			}
+			subscribed.awaitAdvanceInterruptibly(subscribed.arrive(), 5, TimeUnit.SECONDS);
+			Thread.sleep(50);
+			refuse.set(true);
+			stream.close();
+			awaitCompleted(first);
+			awaitCompleted(second);
+		} finally {
+			pool.shutdownNow();
+		}
+	}
+
+	// Records what is offered, and holds the offer of CLOSE until released.
+	static final class HoldingPublisher extends java.util.concurrent.SubmissionPublisher<ContextEvent> {
+		HoldingPublisher(final List<ContextEvent.Type> offered, final CountDownLatch offering,
+				final CountDownLatch release) {
+			super(Runnable::run, Flow.defaultBufferSize());
+			offered_ = offered;
+			offering_ = offering;
+			release_ = release;
+		}
+
+		@Override
+		public int offer(final ContextEvent item,
+				final BiPredicate<Subscriber<? super ContextEvent>, ? super ContextEvent> drop) {
+			offered_.add(item.type());
+			if (item.type() == ContextEvent.Type.CLOSE) {
+				offering_.countDown();
+				try {
+					release_.await(5, TimeUnit.SECONDS);
+				} catch (final InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			}
+			return super.offer(item, drop);
+		}
+
+		private final List<ContextEvent.Type> offered_;
+		private final CountDownLatch offering_;
+		private final CountDownLatch release_;
+	}
+
+	// While the last event is offered and the stream closed, another thread's submit waits, then finds the stream
+	// closed: nothing is offered after the last event.
+	@Test
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+	void nothingIsOfferedAfterTheLastEvent() throws Exception {
+		final ABsmartlyClient client = client(FakeTransport.ok(CONTEXT_JSON));
+		final Context context = client.context(SESSION);
+		final CountDownLatch offering = new CountDownLatch(1);
+		final CountDownLatch release = new CountDownLatch(1);
+		final List<ContextEvent.Type> offered = Collections.synchronizedList(new ArrayList<>());
+		final HoldingPublisher publisher = new HoldingPublisher(offered, offering, release);
+		final EventStream stream = new EventStream(publisher);
+		final CompletableFuture<Void> last = CompletableFuture
+				.runAsync(() -> stream.submitAndClose(new CloseEvent(context, 0)));
+		assertTrue(offering.await(5, TimeUnit.SECONDS));
+		final CompletableFuture<Void> late = CompletableFuture
+				.runAsync(() -> stream.submit(new GoalEvent(context, 1, new Goal("late", 1, null))));
+		Thread.sleep(100);
+		assertFalse(late.isDone(), "submit waits while the last event is offered and the stream closed");
+		release.countDown();
+		last.get(5, TimeUnit.SECONDS);
+		late.get(5, TimeUnit.SECONDS);
+		assertEquals(List.of(ContextEvent.Type.CLOSE), offered);
+		assertTrue(publisher.isClosed());
 	}
 
 	// A CLOSE listener completes a refresh that was already running: its REFRESH comes after the stream's end.
@@ -2073,7 +2197,10 @@ class ABsmartlyClientTest extends TestUtils {
 		context.track("first");
 		context.track("second");
 		context.track("third");
-		awaitStreamed(streamed, streamed.contains("first") ? 3 : 2);
+		final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+		while (!streamed.contains("third") && (System.nanoTime() < deadline)) {
+			Thread.onSpinWait();
+		}
 		assertEquals(List.of("second", "third"), afterFirst(clientListened));
 		assertEquals(List.of("second", "third"), afterFirst(streamed));
 		assertEquals(List.of(), clientRecorder.errors);
@@ -2150,6 +2277,52 @@ class ABsmartlyClientTest extends TestUtils {
 		final Transport.Request put = published.get(5, TimeUnit.SECONDS);
 		assertTrue(closedFromCallback.get());
 		assertTrue(new String(put.body(), StandardCharsets.UTF_8).contains("\"name\":\"due\""));
+	}
+
+	public static final class Zero {
+		public java.math.BigDecimal zero = new java.math.BigDecimal("-0E-10");
+	}
+
+	// A zero decimal from an object compares as "0" in a string condition, as the equivalent map's zero does. (Jackson
+	// writes a negative zero as 0E-10; readExact also returns any zero as a plain BigDecimal, as a guard.)
+	@Test
+	void aZeroDecimalPropertyComparesAsZero() {
+		final String json = "{\"experiments\":[" + strictAudience(1, "exp_zero", "{\\\"eq\\\":[{\\\"var\\\":"
+				+ "\\\"zero\\\"},{\\\"value\\\":\\\"0\\\"}]}") + "]}";
+		final Context context = client(FakeTransport.ok(json)).context(SESSION);
+		context.setAttributes(new Zero());
+		assertEquals(1, context.treatment("exp_zero"));
+	}
+
+	public static final class Price {
+		public java.math.BigDecimal price = new java.math.BigDecimal("19.90");
+		public List<java.math.BigDecimal> parts = List.of(new java.math.BigDecimal("1.10"));
+		public java.math.BigDecimal zero = new java.math.BigDecimal("-0E-10");
+	}
+
+	// Decimals from a caller's object come back to the caller as plain BigDecimal: no SDK-internal class leaks out
+	// through attribute(), attributes() or goal properties.
+	@Test
+	void objectDecimalsComeBackAsPlainBigDecimals() {
+		final ABsmartlyClient client = inlineClient(FakeTransport.ok(CONTEXT_JSON));
+		final Context context = client.context(SESSION);
+		final List<GoalEvent> goals = Collections.synchronizedList(new ArrayList<>());
+		context.onEvent(event -> {
+			if (event instanceof GoalEvent) {
+				goals.add((GoalEvent) event);
+			}
+		});
+		context.setAttributes(new Price());
+		context.track("bought", new Price());
+		assertSame(java.math.BigDecimal.class, context.attribute("price").getClass());
+		assertEquals(new java.math.BigDecimal("19.90"), context.attribute("price"));
+		assertSame(java.math.BigDecimal.class, context.attributes().get("price").getClass());
+		assertSame(java.math.BigDecimal.class, ((List<?>) context.attribute("parts")).get(0).getClass());
+		assertEquals(0, ((java.math.BigDecimal) context.attribute("zero")).signum());
+
+		final Map<String, Object> properties = goals.get(0).goal().properties();
+		assertSame(java.math.BigDecimal.class, properties.get("price").getClass());
+		assertSame(java.math.BigDecimal.class, ((List<?>) properties.get("parts")).get(0).getClass());
 	}
 
 	public static final class Score {

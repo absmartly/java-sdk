@@ -26,6 +26,52 @@ public final class JsonValues {
 		return Collections.unmodifiableMap(result);
 	}
 
+	/**
+	 * A value as handed back to the caller: the same as stored, except that an SDK-internal exact decimal (from a
+	 * caller's object, see Json.toObject) becomes a plain BigDecimal, also inside maps and lists.
+	 */
+	public static @Nullable Object publicValue(final @Nullable Object value) {
+		if (value instanceof Json.ExactDecimal) {
+			return new java.math.BigDecimal(value.toString());
+		}
+		if (!containsExactDecimal(value)) {
+			return value;
+		}
+		if (value instanceof Map) {
+			final Map<Object, @Nullable Object> result = new LinkedHashMap<Object, @Nullable Object>();
+			for (final Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+				result.put(entry.getKey(), publicValue(entry.getValue()));
+			}
+			return Collections.unmodifiableMap(result);
+		}
+		final List<@Nullable Object> result = new ArrayList<@Nullable Object>(((List<?>) value).size());
+		for (final Object item : (List<?>) value) {
+			result.add(publicValue(item));
+		}
+		return Collections.unmodifiableList(result);
+	}
+
+	// Only the SDK's own acyclic copies hold an ExactDecimal, so this recursion terminates.
+	private static boolean containsExactDecimal(final @Nullable Object value) {
+		if (value instanceof Json.ExactDecimal) {
+			return true;
+		}
+		if (value instanceof Map) {
+			for (final Object item : ((Map<?, ?>) value).values()) {
+				if (containsExactDecimal(item)) {
+					return true;
+				}
+			}
+		} else if (value instanceof List) {
+			for (final Object item : (List<?>) value) {
+				if (containsExactDecimal(item)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	public static @Nullable Object snapshotValue(final @Nullable Object value) {
 		if (!(value instanceof Map) && !(value instanceof List)) {
 			return value;

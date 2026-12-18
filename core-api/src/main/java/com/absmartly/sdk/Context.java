@@ -615,7 +615,7 @@ public final class Context implements AutoCloseable {
 			for (int i = attributes_.size(); i-- > 0;) {
 				final AttributePayload attr = attributes_.get(i);
 				if (name.equals(attr.name)) {
-					return attr.value;
+					return com.absmartly.sdk.internal.JsonValues.publicValue(attr.value);
 				}
 			}
 
@@ -642,7 +642,7 @@ public final class Context implements AutoCloseable {
 		try {
 			readLock.lock();
 			for (final AttributePayload attr : attributes_) {
-				result.put(attr.name, attr.value);
+				result.put(attr.name, com.absmartly.sdk.internal.JsonValues.publicValue(attr.value));
 			}
 			return Collections.unmodifiableMap(result);
 		} finally {

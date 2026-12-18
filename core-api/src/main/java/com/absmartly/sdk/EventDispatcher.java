@@ -66,8 +66,8 @@ final class EventDispatcher {
 	/**
 	 * Completes the stream: it admits no new event (EventStream.submit drops events offered to a closed publisher),
 	 * and its subscribers still receive the events admitted before, then onComplete. Never waits for that delivery and
-	 * never throws, so it is safe from inside a listener or a subscriber; an executor that refuses the terminal
-	 * delivery is logged, and its subscribers miss onComplete.
+	 * never throws, so it is safe from inside a listener or a subscriber; if the executor refuses the terminal
+	 * delivery, it runs on the SDK's own pool.
 	 */
 	void closeStream() {
 		final Object stream;
@@ -210,8 +210,10 @@ final class EventDispatcher {
 	}
 
 	static Goal toGoal(final GoalAchievement g) {
+		@SuppressWarnings("unchecked")
 		final Map<String, Object> properties = (g.properties != null)
-				? Collections.unmodifiableMap(g.properties)
+				? (Map<String, Object>) com.absmartly.sdk.internal.JsonValues.publicValue(
+						Collections.unmodifiableMap(g.properties))
 				: null;
 		return new Goal(g.name, g.achievedAt, properties);
 	}
