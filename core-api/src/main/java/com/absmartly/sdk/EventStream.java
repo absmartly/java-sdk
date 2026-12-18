@@ -28,7 +28,8 @@ final class EventStream {
 	}
 
 	Flow.Publisher<ContextEvent> publisher() {
-		return subscriber -> publisher_.subscribe(new CallbackSubscriber(subscriber));
+		return subscriber -> publisher_.subscribe(new CallbackSubscriber(
+				java.util.Objects.requireNonNull(subscriber, "subscriber")));
 	}
 
 	// Marks the subscriber's callbacks as SDK callbacks, so a close() called from one never waits on delivery (see

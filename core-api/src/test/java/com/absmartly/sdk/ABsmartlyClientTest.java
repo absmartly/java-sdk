@@ -1897,6 +1897,27 @@ class ABsmartlyClientTest extends TestUtils {
 	}
 
 	@Test
+	void twoSubscribersEachReceiveTheEvents() throws InterruptedException {
+		final ABsmartlyClient client = client(FakeTransport.ok(CONTEXT_JSON));
+		final Context context = client.context(SESSION);
+		final Recorder first = new Recorder(true);
+		final Recorder second = new Recorder(true);
+		context.events().subscribe(first);
+		context.events().subscribe(second);
+		context.track("goal");
+		awaitStreamed(first.types, 1);
+		awaitStreamed(second.types, 1);
+		assertEquals(List.of(ContextEvent.Type.GOAL), first.types);
+		assertEquals(List.of(ContextEvent.Type.GOAL), second.types);
+	}
+
+	@Test
+	void subscribingNullThrows() {
+		final Context context = client(FakeTransport.ok(CONTEXT_JSON)).context(SESSION);
+		assertThrows(NullPointerException.class, () -> context.events().subscribe(null));
+	}
+
+	@Test
 	void subscribingTheSameSubscriberTwiceIsRejected() {
 		final ABsmartlyClient client = client(FakeTransport.ok(CONTEXT_JSON));
 		final Context context = client.context(SESSION);
