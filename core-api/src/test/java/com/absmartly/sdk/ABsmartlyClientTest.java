@@ -1564,7 +1564,7 @@ class ABsmartlyClientTest extends TestUtils {
 		}
 	}
 
-	static final class Recorder implements Flow.Subscriber<ContextEvent> {
+	static class Recorder implements Flow.Subscriber<ContextEvent> {
 		Recorder() {
 			this(false);
 		}
@@ -1629,7 +1629,7 @@ class ABsmartlyClientTest extends TestUtils {
 	}
 
 	@Test
-	@Timeout(value = 10)
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 	void anInlineSubscriberCanWaitOnTheReadyFutureAndCloseFromClose() throws Exception {
 		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
 		final ABsmartlyClient client = ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k")
@@ -1678,7 +1678,7 @@ class ABsmartlyClientTest extends TestUtils {
 	// onComplete. Neither close nor completion may depend on that continuation returning. READY is raised after the
 	// continuation (as in 1.x), when the stream no longer admits events, so the stream carries only CLOSE.
 	@Test
-	@Timeout(value = 10)
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 	void aContinuationThatClosesCanWaitForTheStreamToComplete() throws Exception {
 		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
 		final ABsmartlyClient client = client(new FakeTransport(request -> "GET".equals(request.method()) ? get
@@ -1708,7 +1708,7 @@ class ABsmartlyClientTest extends TestUtils {
 	}
 
 	@Test
-	@Timeout(value = 10)
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 	void closeFromAListenerNeverDeadlocks() throws Exception {
 		final ABsmartlyClient client = client(FakeTransport.ok(CONTEXT_JSON));
 		final Context context = client.context(SESSION);
@@ -1732,7 +1732,7 @@ class ABsmartlyClientTest extends TestUtils {
 	// The publish that close() starts can only complete after the listener's caller returns: close() from the
 	// listener must not wait for it.
 	@Test
-	@Timeout(value = 10)
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 	void closeFromAListenerDoesNotWaitForWorkItsCallerMustFinish() throws Exception {
 		final CompletableFuture<Transport.Response> put = new CompletableFuture<>();
 		final ABsmartlyClient client = client(new FakeTransport(request -> "PUT".equals(request.method()) ? put
@@ -1845,7 +1845,7 @@ class ABsmartlyClientTest extends TestUtils {
 	// A subscriber that closes the context from onNext, on an inline executor: the publish that close() starts can only
 	// complete after the subscriber returns, so close() must not wait for it.
 	@Test
-	@Timeout(value = 10)
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 	void closeFromASubscriberDoesNotWaitForWorkItsCallerMustFinish() throws Exception {
 		final CompletableFuture<Transport.Response> put = new CompletableFuture<>();
 		final ABsmartlyClient client = inlineClient(new FakeTransport(request -> "PUT".equals(request.method()) ? put
@@ -1881,7 +1881,7 @@ class ABsmartlyClientTest extends TestUtils {
 	// A REFRESH listener runs on the client's own scheduler thread: closing the client from it must not wait for that
 	// scheduler to terminate.
 	@Test
-	@Timeout(value = 10)
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 	void clientCloseFromASchedulerCallbackDoesNotWaitForTheScheduler() throws Exception {
 		final ABsmartlyClient client = inlineClient(FakeTransport.ok(CONTEXT_JSON));
 		final CompletableFuture<Long> closeMillis = new CompletableFuture<>();
@@ -1894,6 +1894,30 @@ class ABsmartlyClientTest extends TestUtils {
 					}
 				}).build());
 		assertTrue(closeMillis.get(5, TimeUnit.SECONDS) < 1000, "close() returned without awaiting the scheduler");
+	}
+
+	@Test
+	void subscribingTheSameSubscriberTwiceIsRejected() {
+		final ABsmartlyClient client = client(FakeTransport.ok(CONTEXT_JSON));
+		final Context context = client.context(SESSION);
+		final List<Throwable> errors = Collections.synchronizedList(new ArrayList<>());
+		final Recorder recorder = new Recorder(true) {
+			@Override
+			public void onError(final Throwable throwable) {
+				errors.add(throwable);
+			}
+		};
+		context.events().subscribe(recorder);
+		context.events().subscribe(recorder);
+		awaitStreamed(errors, 1);
+		context.track("goal");
+		context.close();
+		// As SubmissionPublisher treats it (Reactive Streams 2.12): onError("Duplicate subscribe"), and no events, not
+		// two copies of each.
+		assertEquals(1, errors.size());
+		assertTrue(errors.get(0) instanceof IllegalStateException, errors.get(0).toString());
+		assertEquals("Duplicate subscribe", errors.get(0).getMessage());
+		assertEquals(List.of(), recorder.types);
 	}
 
 	@Test

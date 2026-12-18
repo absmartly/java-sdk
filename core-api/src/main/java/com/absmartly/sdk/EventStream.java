@@ -78,6 +78,18 @@ final class EventStream {
 			}
 		}
 
+		// SubmissionPublisher rejects a subscriber that is already subscribed (onError with "Duplicate subscribe") by
+		// equals: a wrapper equals another wrapper of the same subscriber, so that check still applies.
+		@Override
+		public boolean equals(final Object o) {
+			return (o instanceof CallbackSubscriber) && (((CallbackSubscriber) o).subscriber_ == subscriber_);
+		}
+
+		@Override
+		public int hashCode() {
+			return System.identityHashCode(subscriber_);
+		}
+
 		private final Flow.Subscriber<? super ContextEvent> subscriber_;
 	}
 
