@@ -1611,6 +1611,7 @@ class ABsmartlyClientTest extends TestUtils {
 
 		private final boolean ignoreLateReady;
 		final List<ContextEvent.Type> types = Collections.synchronizedList(new ArrayList<>());
+		final List<Throwable> errors = Collections.synchronizedList(new ArrayList<>());
 		final CountDownLatch completed = new CountDownLatch(1);
 
 		@Override
@@ -1627,8 +1628,13 @@ class ABsmartlyClientTest extends TestUtils {
 			}
 		}
 
+		// A stream fault (a rejected duplicate subscribe, a refused delivery) ends the stream at once, so a waiting
+		// test fails fast on the recorded error rather than on an empty list later.
 		@Override
-		public void onError(final Throwable throwable) {}
+		public void onError(final Throwable throwable) {
+			errors.add(throwable);
+			completed.countDown();
+		}
 
 		@Override
 		public void onComplete() {
@@ -1737,6 +1743,8 @@ class ABsmartlyClientTest extends TestUtils {
 		});
 		get.complete(new Transport.Response(200, "OK", "{\"experiments\":[]}".getBytes(StandardCharsets.UTF_8)));
 		assertTrue(waited.get(8, TimeUnit.SECONDS), "both streams completed while the continuation waited");
+		assertEquals(List.of(), recorder.errors);
+		assertEquals(List.of(), siblingRecorder.errors);
 		assertEquals(ContextState.CLOSED, context.state());
 		assertEquals(List.of(ContextEvent.Type.CLOSE), recorder.types);
 	}
@@ -1757,7 +1765,7 @@ class ABsmartlyClientTest extends TestUtils {
 		context.track("goal");
 		context.closeAsync().get(5, TimeUnit.SECONDS);
 		assertEquals(ContextState.CLOSED, context.state());
-		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		awaitCompleted(recorder);
 		assertEquals(List.of(ContextEvent.Type.GOAL, ContextEvent.Type.PUBLISH, ContextEvent.Type.CLOSE),
 				recorder.types);
 	}
@@ -1825,7 +1833,6 @@ class ABsmartlyClientTest extends TestUtils {
 		assertEquals(List.of(ContextEvent.Type.READY, ContextEvent.Type.CLOSE), listened);
 	}
 
-
 	@Test
 	void aClosedClientStreamAdmitsNoNewEvents() throws InterruptedException {
 		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
@@ -1849,7 +1856,7 @@ class ABsmartlyClientTest extends TestUtils {
 		get.complete(new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
 
 		assertTrue(closed.isDone());
-		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		awaitCompleted(recorder);
 		assertEquals(List.of(), recorder.types);
 		assertEquals(1, sibling.pendingEventCount(), "the goal is still queued for publish");
 	}
@@ -1867,7 +1874,7 @@ class ABsmartlyClientTest extends TestUtils {
 		second.track("after");
 		first.track("after");
 
-		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		awaitCompleted(recorder);
 		assertEquals(List.of(ContextEvent.Type.GOAL), recorder.types);
 	}
 
@@ -1941,6 +1948,8 @@ class ABsmartlyClientTest extends TestUtils {
 		awaitStreamed(second.types, 1);
 		assertEquals(List.of(ContextEvent.Type.GOAL), first.types);
 		assertEquals(List.of(ContextEvent.Type.GOAL), second.types);
+		assertEquals(List.of(), first.errors);
+		assertEquals(List.of(), second.errors);
 	}
 
 	@Test
@@ -1971,6 +1980,7 @@ class ABsmartlyClientTest extends TestUtils {
 		});
 		put.complete(new Transport.Response(200, "OK", new byte[0]));
 		assertTrue(waited.get(8, TimeUnit.SECONDS), "onComplete arrived while the close continuation waited");
+		assertEquals(List.of(), recorder.errors);
 		assertEquals(List.of(ContextEvent.Type.GOAL, ContextEvent.Type.PUBLISH, ContextEvent.Type.CLOSE),
 				recorder.types);
 	}
@@ -1998,7 +2008,7 @@ class ABsmartlyClientTest extends TestUtils {
 		});
 		context.close();
 		assertTrue(refresh.isDone());
-		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		awaitCompleted(recorder);
 		assertEquals(List.of(ContextEvent.Type.CLOSE), recorder.types);
 	}
 
@@ -2061,6 +2071,7 @@ class ABsmartlyClientTest extends TestUtils {
 		awaitStreamed(clientRecorder.types, 1);
 		assertEquals(List.of("GOAL second"), clientListened);
 		assertEquals(List.of(ContextEvent.Type.GOAL), clientRecorder.types);
+		assertEquals(List.of(), clientRecorder.errors);
 	}
 
 	// A goal queued with a long publish delay, and a sibling context's CLOSE listener closes the client: once close()
@@ -2123,6 +2134,7 @@ class ABsmartlyClientTest extends TestUtils {
 			final boolean completed = recorder.completed.await(5, TimeUnit.SECONDS);
 			assertEquals(List.of(ContextEvent.Type.GOAL), recorder.types);
 			assertTrue(completed, "onComplete after the admitted GOAL");
+			assertEquals(List.of(), recorder.errors);
 		} finally {
 			pool.shutdownNow();
 		}
@@ -2159,7 +2171,7 @@ class ABsmartlyClientTest extends TestUtils {
 			}
 		});
 		context.track("goal");
-		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		awaitCompleted(recorder);
 		assertEquals(List.of(ContextEvent.Type.GOAL), recorder.types);
 	}
 
@@ -2167,23 +2179,17 @@ class ABsmartlyClientTest extends TestUtils {
 	void subscribingTheSameSubscriberTwiceIsRejected() {
 		final ABsmartlyClient client = client(FakeTransport.ok(CONTEXT_JSON));
 		final Context context = client.context(SESSION);
-		final List<Throwable> errors = Collections.synchronizedList(new ArrayList<>());
-		final Recorder recorder = new Recorder(true) {
-			@Override
-			public void onError(final Throwable throwable) {
-				errors.add(throwable);
-			}
-		};
+		final Recorder recorder = new Recorder(true);
 		context.events().subscribe(recorder);
 		context.events().subscribe(recorder);
-		awaitStreamed(errors, 1);
+		awaitStreamed(recorder.errors, 1);
 		context.track("goal");
 		context.close();
 		// As SubmissionPublisher treats it (Reactive Streams 2.12): onError("Duplicate subscribe"), and no events, not
 		// two copies of each.
-		assertEquals(1, errors.size());
-		assertTrue(errors.get(0) instanceof IllegalStateException, errors.get(0).toString());
-		assertEquals("Duplicate subscribe", errors.get(0).getMessage());
+		assertEquals(1, recorder.errors.size());
+		assertTrue(recorder.errors.get(0) instanceof IllegalStateException, recorder.errors.get(0).toString());
+		assertEquals("Duplicate subscribe", recorder.errors.get(0).getMessage());
 		assertEquals(List.of(), recorder.types);
 	}
 
@@ -2196,7 +2202,7 @@ class ABsmartlyClientTest extends TestUtils {
 		context.events().subscribe(recorder);
 		context.track("after");
 		context.close();
-		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		awaitCompleted(recorder);
 		assertEquals(List.of(ContextEvent.Type.GOAL, ContextEvent.Type.PUBLISH, ContextEvent.Type.CLOSE),
 				recorder.types);
 	}
@@ -2493,6 +2499,12 @@ class ABsmartlyClientTest extends TestUtils {
 
 	private static void awaitStreamed(final List<?> list, final int size) {
 		awaitSize(list, size);
+	}
+
+	// Waits for the recorder's stream to end and asserts it ended with onComplete, not onError.
+	private static void awaitCompleted(final Recorder recorder) throws InterruptedException {
+		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS), "the stream ended");
+		assertEquals(List.of(), recorder.errors, "the stream ended without an error");
 	}
 
 	private static List<ContextEvent.Type> types(final List<ContextEvent> events) {
