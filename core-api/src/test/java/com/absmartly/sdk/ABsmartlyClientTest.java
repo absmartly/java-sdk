@@ -2047,8 +2047,9 @@ class ABsmartlyClientTest extends TestUtils {
 		final Context context = client.context(SESSION);
 		final List<String> clientListened = Collections.synchronizedList(new ArrayList<>());
 		final Recorder clientRecorder = new Recorder(true);
+		final java.util.concurrent.atomic.AtomicBoolean registered = new java.util.concurrent.atomic.AtomicBoolean();
 		context.onEvent(event -> {
-			if ((event.type() == ContextEvent.Type.GOAL) && clientListened.isEmpty()) {
+			if ((event.type() == ContextEvent.Type.GOAL) && registered.compareAndSet(false, true)) {
 				client.onEvent(later -> clientListened.add(later.type() + " " + ((later instanceof GoalEvent)
 						? ((GoalEvent) later).goal().name()
 						: "")));
