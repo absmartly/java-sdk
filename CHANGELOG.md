@@ -78,9 +78,9 @@ support window.
 - `track(goal, Object)` and `setAttributes(Object)` take any object of yours (a POJO, or on Java 16+ a record),
   serialized by the shaded Jackson (2.13) into exactly the JSON the equivalent `Map` gives. Audiences and assignment
   rules see the values that JSON holds: a `byte[]` is its Base64 string, a `Date` its epoch milliseconds, and a number
-  the decimal it is written as (a `float` field compares as its written decimal, the same on every JDK). A value that does not map
-  to a JSON object throws `IllegalArgumentException`. The SDK stays compiled for Java 11; CI runs a records test on
-  JDK 17 and 21.
+  the decimal it is written as (a `float` field compares as its written decimal, the same on every JDK). A value that
+  does not map to a JSON object throws `IllegalArgumentException`. The SDK stays compiled for Java 11; CI runs a
+  records test on JDK 17 and 21.
 - `setUnit`, `setUnits`, `setAttribute`, `setAttributes`, `setOverride`, `setOverrides`, `setCustomAssignment` and
   `setCustomAssignments` return the context, for chaining.
 - Typed variables: `variable(key, default)` typed by the default, `variable(key, Class, default)` mapping JSON objects
