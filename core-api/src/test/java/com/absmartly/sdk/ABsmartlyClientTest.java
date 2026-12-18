@@ -1096,6 +1096,30 @@ class ABsmartlyClientTest extends TestUtils {
 				+ "\"variants\":[{\"name\":\"A\",\"config\":null},{\"name\":\"B\",\"config\":null}]}";
 	}
 
+	public static final class Binary {
+		public byte[] bytes = {1, 2};
+		public java.util.Date when = new java.util.Date(5);
+	}
+
+	// An object attribute targets on the JSON values it publishes: a byte[] is its Base64 string, a Date its epoch
+	// milliseconds, as with the equivalent JSON map.
+	@Test
+	void anObjectAttributeTargetsOnItsJsonValues() {
+		final String json = "{\"experiments\":[" + strictAudience(1, "exp_bytes", "{\\\"eq\\\":[{\\\"var\\\":"
+				+ "\\\"bytes\\\"},{\\\"value\\\":\\\"AQI=\\\"}]}") + "," + strictAudience(2, "exp_when",
+						"{\\\"eq\\\":[{\\\"var\\\":\\\"when\\\"},{\\\"value\\\":5}]}")
+				+ "]}";
+		final Context withObject = client(FakeTransport.ok(json)).context(SESSION);
+		withObject.setAttributes(new Binary());
+		final Context withMap = client(FakeTransport.ok(json)).context(SESSION);
+		withMap.setAttributes(Map.of("bytes", "AQI=", "when", 5));
+		assertEquals(1, withMap.peekTreatment("exp_bytes"));
+		assertEquals(1, withMap.peekTreatment("exp_when"));
+		assertEquals(1, withObject.peekTreatment("exp_bytes"));
+		assertEquals(1, withObject.peekTreatment("exp_when"));
+		assertEquals("AQI=", withObject.attribute("bytes"));
+	}
+
 	@Test
 	void aNegativeOverrideServesNoVariables() {
 		final ABsmartlyClient client = client(FakeTransport.ok(CONTEXT_JSON));
@@ -1241,14 +1265,22 @@ class ABsmartlyClientTest extends TestUtils {
 		// executor does: the SDK's own stages still run.
 		final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
 		final java.util.concurrent.atomic.AtomicBoolean saturated = new java.util.concurrent.atomic.AtomicBoolean();
+		final java.util.concurrent.Phaser idle = new java.util.concurrent.Phaser(1);
 		final java.util.concurrent.Executor refusing = command -> {
-			if (command.getClass().getName().contains("SubmissionPublisher")) {
+			if (command.getClass().getName().startsWith(EventStream.class.getName())) {
 				if (saturated.get()) {
 					throw new java.util.concurrent.RejectedExecutionException("saturated");
 				}
-				// Finish subscription delivery before enabling rejection; an active consumer can otherwise drain
-				// later events without scheduling another task.
-				command.run();
+				// Track the subscription's delivery task, so rejection starts only once it has finished; an active
+				// consumer could otherwise drain later events without scheduling another task.
+				idle.register();
+				pool.execute(() -> {
+					try {
+						command.run();
+					} finally {
+						idle.arriveAndDeregister();
+					}
+				});
 			} else {
 				pool.execute(command);
 			}
@@ -1258,10 +1290,12 @@ class ABsmartlyClientTest extends TestUtils {
 					.application("a").environment("e").transport(FakeTransport.ok(CONTEXT_JSON)).executor(refusing)
 					.build();
 			closeables.add(client);
+			final CountDownLatch subscribed = new CountDownLatch(1);
 			client.events().subscribe(new Flow.Subscriber<ContextEvent>() {
 				@Override
 				public void onSubscribe(final Flow.Subscription subscription) {
 					subscription.request(Long.MAX_VALUE);
+					subscribed.countDown();
 				}
 
 				@Override
@@ -1273,7 +1307,9 @@ class ABsmartlyClientTest extends TestUtils {
 				@Override
 				public void onComplete() {}
 			});
-			// Subscribed; from now on the executor refuses the stream's delivery tasks.
+			// Subscribed and its delivery task finished; from now on the executor refuses the stream's delivery tasks.
+			assertTrue(subscribed.await(5, TimeUnit.SECONDS));
+			idle.awaitAdvanceInterruptibly(idle.arrive(), 5, TimeUnit.SECONDS);
 			saturated.set(true);
 			final Context context = client.newContext(SESSION);
 			context.ready();
@@ -1341,7 +1377,7 @@ class ABsmartlyClientTest extends TestUtils {
 		final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newSingleThreadExecutor();
 		final EventStream stream = new EventStream(pool);
 		final CountDownLatch subscribed = new CountDownLatch(1);
-		stream.publisher().subscribe(new Flow.Subscriber<ContextEvent>() {
+		stream.subscribe(new Flow.Subscriber<ContextEvent>() {
 			@Override
 			public void onSubscribe(final Flow.Subscription subscription) {
 				subscribed.countDown();
@@ -1407,7 +1443,7 @@ class ABsmartlyClientTest extends TestUtils {
 		final EventStream stream = new EventStream(Runnable::run);
 		final List<ContextEvent> received = Collections.synchronizedList(new ArrayList<>());
 		final Flow.Subscription[] holder = new Flow.Subscription[1];
-		stream.publisher().subscribe(new Flow.Subscriber<ContextEvent>() {
+		stream.subscribe(new Flow.Subscriber<ContextEvent>() {
 			@Override
 			public void onSubscribe(final Flow.Subscription subscription) {
 				holder[0] = subscription;
@@ -1612,9 +1648,6 @@ class ABsmartlyClientTest extends TestUtils {
 		assertTrue(trace.toString().contains("Invalid HTTP request header 'X-API-Key'"), trace.toString());
 	}
 
-	// Owner decision 2026-12-17: listeners are synchronous on the raising thread; streams are best-effort and
-	// asynchronous; close() never waits on delivery from inside a callback.
-
 	@Test
 	void listenersRunSynchronouslyOnTheRaisingThread() {
 		final ABsmartlyClient client = inlineClient(FakeTransport.ok(CONTEXT_JSON));
@@ -1670,13 +1703,14 @@ class ABsmartlyClientTest extends TestUtils {
 		});
 		get.complete(new Transport.Response(200, "OK", "{\"experiments\":[]}".getBytes(StandardCharsets.UTF_8)));
 		ready.get(5, TimeUnit.SECONDS);
+		awaitStreamed(seen, 1);
 		context.closeAsync().get(5, TimeUnit.SECONDS);
+		awaitStreamed(seen, 2);
 		assertEquals(List.of("READY true", "CLOSE"), seen);
 	}
 
-	// Jervasion round 21, probe 1: a readiness continuation closes the context and waits for its subscriber's
-	// onComplete. Neither close nor completion may depend on that continuation returning. READY is raised after the
-	// continuation (as in 1.x), when the stream no longer admits events, so the stream carries only CLOSE.
+	// READY is raised after the ready future's continuations (as in 1.x); one that closes the context ends the stream
+	// first, so the stream carries only CLOSE.
 	@Test
 	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 	void aContinuationThatClosesCanWaitForTheStreamToComplete() throws Exception {
@@ -1721,7 +1755,6 @@ class ABsmartlyClientTest extends TestUtils {
 			}
 		});
 		context.track("goal");
-		// close() from the listener started the close without waiting for its publish; it finishes on its own.
 		context.closeAsync().get(5, TimeUnit.SECONDS);
 		assertEquals(ContextState.CLOSED, context.state());
 		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
@@ -1751,9 +1784,7 @@ class ABsmartlyClientTest extends TestUtils {
 		assertEquals(ContextState.CLOSED, context.state());
 	}
 
-	// Jervasion round 21, probe 2: a readiness continuation refreshes (data supplied inline) and then adds the first
-	// listener. The listener receives every event raised after it is added: the second REFRESH, then READY (raised once
-	// the continuations of the ready future have run, as in 1.x), then CLOSE.
+	// READY is raised after the ready future's continuations (as in 1.x), so it follows the second REFRESH here.
 	@Test
 	void aListenerAddedAfterARefreshInAContinuationGetsTheEventsThatFollow() {
 		final AtomicInteger gets = new AtomicInteger();
@@ -1794,9 +1825,7 @@ class ABsmartlyClientTest extends TestUtils {
 		assertEquals(List.of(ContextEvent.Type.READY, ContextEvent.Type.CLOSE), listened);
 	}
 
-	// Jervasion round 21, probe 3: a readiness continuation closes the client, then a sibling context tracks a goal.
-	// Once the client closes, its stream admits no new event, from any context; READY, raised after the continuation,
-	// is not admitted either.
+
 	@Test
 	void aClosedClientStreamAdmitsNoNewEvents() throws InterruptedException {
 		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
@@ -1847,6 +1876,7 @@ class ABsmartlyClientTest extends TestUtils {
 	@Test
 	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 	void closeFromASubscriberDoesNotWaitForWorkItsCallerMustFinish() throws Exception {
+		final CountDownLatch closeReturned = new CountDownLatch(1);
 		final CompletableFuture<Transport.Response> put = new CompletableFuture<>();
 		final ABsmartlyClient client = inlineClient(new FakeTransport(request -> "PUT".equals(request.method()) ? put
 				: CompletableFuture.completedFuture(
@@ -1862,6 +1892,7 @@ class ABsmartlyClientTest extends TestUtils {
 			public void onNext(final ContextEvent item) {
 				if (item.type() == ContextEvent.Type.GOAL) {
 					item.context().close();
+					closeReturned.countDown();
 				}
 			}
 
@@ -1872,6 +1903,7 @@ class ABsmartlyClientTest extends TestUtils {
 			public void onComplete() {}
 		});
 		context.track("goal");
+		assertTrue(closeReturned.await(5, TimeUnit.SECONDS), "close() returned inside onNext");
 		assertEquals(ContextState.CLOSING, context.state());
 		put.complete(new Transport.Response(200, "OK", new byte[0]));
 		context.closeAsync().get(5, TimeUnit.SECONDS);
@@ -1915,6 +1947,219 @@ class ABsmartlyClientTest extends TestUtils {
 	void subscribingNullThrows() {
 		final Context context = client(FakeTransport.ok(CONTEXT_JSON)).context(SESSION);
 		assertThrows(NullPointerException.class, () -> context.events().subscribe(null));
+	}
+
+	// The close future's continuation waits for the subscriber's onComplete: the stream has already completed.
+	@Test
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+	void aCloseContinuationCanWaitForTheStreamToComplete() throws Exception {
+		final CompletableFuture<Transport.Response> put = new CompletableFuture<>();
+		final ABsmartlyClient client = client(new FakeTransport(request -> "PUT".equals(request.method()) ? put
+				: CompletableFuture.completedFuture(
+						new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)))));
+		final Context context = client.context(SESSION);
+		final Recorder recorder = new Recorder(true);
+		context.events().subscribe(recorder);
+		context.track("goal");
+		final CompletableFuture<Boolean> waited = context.closeAsync().thenApply(ignored -> {
+			try {
+				return recorder.completed.await(5, TimeUnit.SECONDS);
+			} catch (final InterruptedException e) {
+				Thread.currentThread().interrupt();
+				return false;
+			}
+		});
+		put.complete(new Transport.Response(200, "OK", new byte[0]));
+		assertTrue(waited.get(8, TimeUnit.SECONDS), "onComplete arrived while the close continuation waited");
+		assertEquals(List.of(ContextEvent.Type.GOAL, ContextEvent.Type.PUBLISH, ContextEvent.Type.CLOSE),
+				recorder.types);
+	}
+
+	// A CLOSE listener completes a refresh that was already running: its REFRESH comes after the stream's end.
+	@Test
+	void aRefreshCompletedAfterCloseIsNotAdmittedToTheContextStream() throws InterruptedException {
+		final AtomicInteger gets = new AtomicInteger();
+		final CompletableFuture<Transport.Response> refreshed = new CompletableFuture<>();
+		final ABsmartlyClient client = inlineClient(new FakeTransport(request -> {
+			if ("GET".equals(request.method()) && (gets.incrementAndGet() > 1)) {
+				return refreshed;
+			}
+			return CompletableFuture.completedFuture(
+					new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
+		}));
+		final Context context = client.context(SESSION);
+		final Recorder recorder = new Recorder(true);
+		context.events().subscribe(recorder);
+		final CompletableFuture<Void> refresh = context.refreshAsync();
+		context.onEvent(event -> {
+			if (event.type() == ContextEvent.Type.CLOSE) {
+				refreshed.complete(new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
+			}
+		});
+		context.close();
+		assertTrue(refresh.isDone());
+		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		assertEquals(List.of(ContextEvent.Type.CLOSE), recorder.types);
+	}
+
+	// With an inline executor, a client subscriber's onComplete blocks until after close() returns: close() must not
+	// run it, and the owned transport must still be closed.
+	@Test
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+	void clientCloseDoesNotRunTerminalDeliveryOnItsStack() throws Exception {
+		final FakeTransport owned = FakeTransport.ok(CONTEXT_JSON);
+		final ABsmartlyClient client = ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k")
+				.application("a").environment("e").executor(Runnable::run).defaultTransport(() -> owned).build();
+		final CountDownLatch closeReturned = new CountDownLatch(1);
+		final CompletableFuture<Boolean> completed = new CompletableFuture<>();
+		client.events().subscribe(new Flow.Subscriber<ContextEvent>() {
+			@Override
+			public void onSubscribe(final Flow.Subscription subscription) {
+				subscription.request(Long.MAX_VALUE);
+			}
+
+			@Override
+			public void onNext(final ContextEvent item) {}
+
+			@Override
+			public void onError(final Throwable throwable) {}
+
+			@Override
+			public void onComplete() {
+				try {
+					completed.complete(closeReturned.await(5, TimeUnit.SECONDS));
+				} catch (final InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		});
+		client.close();
+		closeReturned.countDown();
+		assertTrue(owned.closed, "the owned transport was closed before close() returned");
+		assertTrue(completed.get(5, TimeUnit.SECONDS), "onComplete ran after close() returned");
+	}
+
+	// A context listener that registers a client listener (and a subscriber that subscribes to the client stream)
+	// while an event is delivered: neither new receiver gets that event, only the ones that follow.
+	@Test
+	void receiversRegisteredDuringAnEventDoNotGetThatEvent() throws InterruptedException {
+		final ABsmartlyClient client = inlineClient(FakeTransport.ok(CONTEXT_JSON));
+		final Context context = client.context(SESSION);
+		final List<String> clientListened = Collections.synchronizedList(new ArrayList<>());
+		final Recorder clientRecorder = new Recorder(true);
+		context.onEvent(event -> {
+			if ((event.type() == ContextEvent.Type.GOAL) && clientListened.isEmpty()) {
+				client.onEvent(later -> clientListened.add(later.type() + " " + ((later instanceof GoalEvent)
+						? ((GoalEvent) later).goal().name()
+						: "")));
+				client.events().subscribe(clientRecorder);
+			}
+		});
+		context.track("first");
+		context.track("second");
+		awaitStreamed(clientRecorder.types, 1);
+		assertEquals(List.of("GOAL second"), clientListened);
+		assertEquals(List.of(ContextEvent.Type.GOAL), clientRecorder.types);
+	}
+
+	// A goal queued with a long publish delay, and a sibling context's CLOSE listener closes the client: once close()
+	// returns, the owned scheduler starts no delayed publish.
+	@Test
+	void clientCloseFromACallbackCancelsDelayedWork() throws Exception {
+		final FakeTransport transport = FakeTransport.ok(CONTEXT_JSON);
+		final ABsmartlyClient client = ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k")
+				.application("a").environment("e").transport(transport).build();
+		closeables.add(client);
+		final Context waiting = client.context(ContextOptions.builder().unit("session_id", "u1")
+				.publishDelay(Duration.ofMillis(300)).build());
+		waiting.track("delayed");
+		final Context other = client.context(ContextOptions.builder().unit("session_id", "u2")
+				.eventListener(event -> {
+					if (event.type() == ContextEvent.Type.CLOSE) {
+						client.close();
+					}
+				}).build());
+		other.close();
+		Thread.sleep(800);
+		assertEquals(0, transport.requests.stream().filter(r -> "PUT".equals(r.method())).count(),
+				"no delayed publish after close returned");
+		assertEquals(1, waiting.pendingEventCount());
+	}
+
+	// A manual executor delivers only when the test runs its tasks: the GOAL is admitted, the client closes, and only
+	// then is delivery allowed. The client subscriber still gets GOAL, then onComplete.
+	@Test
+	void anEventAdmittedBeforeCloseIsStillDelivered() throws InterruptedException {
+		final java.util.concurrent.BlockingQueue<Runnable> tasks = new java.util.concurrent.LinkedBlockingQueue<>();
+		final java.util.concurrent.atomic.AtomicBoolean held = new java.util.concurrent.atomic.AtomicBoolean(true);
+		final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
+		final java.util.concurrent.Executor manual = task -> {
+			if (held.get() && task.getClass().getName().startsWith(EventStream.class.getName())) {
+				tasks.add(task);
+			} else {
+				pool.execute(task);
+			}
+		};
+		try {
+			final ABsmartlyClient client = ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k")
+					.application("a").environment("e").transport(FakeTransport.ok(CONTEXT_JSON)).executor(manual)
+					.build();
+			closeables.add(client);
+			final Context context = client.context(ContextOptions.builder().unit("session_id", "u1")
+					.publishDelay(Duration.ofMillis(-1)).build());
+			final Recorder recorder = new Recorder(true);
+			client.events().subscribe(recorder);
+			for (Runnable task; (task = tasks.poll()) != null;) {
+				task.run();
+			}
+			context.track("goal");
+			client.close();
+			assertEquals(List.of(), recorder.types, "nothing delivered while the executor holds the tasks");
+			held.set(false);
+			for (Runnable task; (task = tasks.poll()) != null;) {
+				task.run();
+			}
+			final boolean completed = recorder.completed.await(5, TimeUnit.SECONDS);
+			assertEquals(List.of(ContextEvent.Type.GOAL), recorder.types);
+			assertTrue(completed, "onComplete after the admitted GOAL");
+		} finally {
+			pool.shutdownNow();
+		}
+	}
+
+	@Test
+	void trackOnAClosedContextChecksTheStateBeforeMappingTheObject() {
+		final Context context = client(FakeTransport.ok(CONTEXT_JSON)).context(SESSION);
+		context.close();
+		final AtomicInteger reads = new AtomicInteger();
+		final Object properties = new Object() {
+			@SuppressWarnings("unused")
+			public int getValue() {
+				reads.incrementAndGet();
+				throw new IllegalStateException("read");
+			}
+		};
+		assertThrows(ContextClosedException.class, () -> context.track("g", properties));
+		assertEquals(0, reads.get());
+	}
+
+	// An event reaches the streams before the listeners run: a listener that closes the client cannot drop it from
+	// the client stream.
+	@Test
+	void aListenerThatClosesTheClientDoesNotDropTheEventFromItsStream() throws InterruptedException {
+		final ABsmartlyClient client = inlineClient(FakeTransport.ok(CONTEXT_JSON));
+		final Context context = client.context(ContextOptions.builder().unit("session_id", "u1")
+				.publishDelay(Duration.ofMillis(-1)).build());
+		final Recorder recorder = new Recorder(true);
+		client.events().subscribe(recorder);
+		client.onEvent(event -> {
+			if (event.type() == ContextEvent.Type.GOAL) {
+				client.close();
+			}
+		});
+		context.track("goal");
+		assertTrue(recorder.completed.await(5, TimeUnit.SECONDS));
+		assertEquals(List.of(ContextEvent.Type.GOAL), recorder.types);
 	}
 
 	@Test

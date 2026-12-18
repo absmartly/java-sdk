@@ -186,7 +186,9 @@ public final class ABsmartlyClient implements AutoCloseable {
 	 * Closes the transport (when the client created it) and the scheduler (when the client created it), and completes
 	 * {@link #events()}: from now on the stream admits no new event, from any context, and calls onComplete once the
 	 * events admitted before are delivered. Never waits for that delivery, and may be called from inside a listener or
-	 * a subscriber. Open contexts are not closed: close them first so their pending events are published. Idempotent.
+	 * a subscriber; there it does not wait for the scheduler it created either, but cancels its delayed tasks, so no
+	 * automatic publish or refresh starts after it returns. Open contexts are not closed: close them first so their
+	 * pending events are published. Idempotent.
 	 */
 	@Override
 	public void close() {
@@ -205,11 +207,17 @@ public final class ABsmartlyClient implements AutoCloseable {
 		} finally {
 			// A caller-supplied scheduler remains under caller ownership and must be left running.
 			if (ownsScheduler_) {
-				scheduler_.shutdown();
-				// From inside a listener or subscriber (which may itself run on the scheduler), do not wait for it.
-				if (EventDispatcher.inCallback()) {
+				// From inside a listener or subscriber, which may itself run on the scheduler: do not wait for it, and
+				// do not interrupt the running callback, but drop every delayed task, so no SDK work (a delayed publish
+				// or refresh) starts after close returns.
+				if (EventDispatcher.inCallback() && (scheduler_ instanceof ScheduledThreadPoolExecutor)) {
+					final ScheduledThreadPoolExecutor owned = (ScheduledThreadPoolExecutor) scheduler_;
+					owned.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+					owned.setContinueExistingPeriodicTasksAfterShutdownPolicy(false);
+					owned.shutdown();
 					return;
 				}
+				scheduler_.shutdown();
 				try {
 					if (!scheduler_.awaitTermination(5000, TimeUnit.MILLISECONDS)) {
 						scheduler_.shutdownNow();

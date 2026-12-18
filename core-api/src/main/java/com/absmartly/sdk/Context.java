@@ -268,9 +268,10 @@ public final class Context implements AutoCloseable {
 
 	/**
 	 * This context's events as a {@link java.util.concurrent.Flow.Publisher}: best effort, delivered asynchronously on
-	 * the client's executor. A subscriber receives only the events raised after it subscribes. Once the context closes
-	 * (after its CLOSE event) the stream admits no new event, delivers the ones it admitted before, then calls
-	 * onComplete. Needs Android API 30+; use {@link #onEvent(EventListener)} below that.
+	 * the client's executor, never inside the SDK call that raised the event. A subscriber receives only the events
+	 * raised after it subscribes. The stream ends with this context's CLOSE: it admits that event and completes before
+	 * {@link #closeAsync()} completes, then delivers what it admitted and calls onComplete. Needs Android API 30+; use
+	 * {@link #onEvent(EventListener)} below that.
 	 */
 	public java.util.concurrent.Flow.Publisher<ContextEvent> events() {
 		return events_.stream();
@@ -1007,6 +1008,7 @@ public final class Context implements AutoCloseable {
 	 * object does not map to a JSON object, for example a String, number or list.
 	 */
 	public void track(final String goalName, final @Nullable Object properties) {
+		checkNotClosed();
 		track(goalName, (properties == null) ? null
 				: Json.toObject(properties, "Goal '" + goalName + "' properties must be of type object."));
 	}
@@ -1153,15 +1155,20 @@ public final class Context implements AutoCloseable {
 		return closeCallerFuture(attempt);
 	}
 
+	// The context stream receives CLOSE and completes before the close future does, so it ends on CLOSE whatever the
+	// future's continuations do (a refresh they complete is not admitted); the raw hook and the listeners run after it.
 	private void completeClose(final CompletableFuture<Void> attempt) {
 		closed_.set(true);
 		closing_.set(false);
+		final Runnable listeners = events_.close(this);
 		attempt.complete(null);
 
 		try {
-			logEvent(ContextEventLogger.EventType.Close, null);
+			if (eventLogger_ != null) {
+				eventLogger_.handleEvent(this, ContextEventLogger.EventType.Close, null);
+			}
 		} finally {
-			events_.closeStream();
+			listeners.run();
 		}
 	}
 

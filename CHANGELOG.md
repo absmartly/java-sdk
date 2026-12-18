@@ -25,11 +25,13 @@ support window.
   - Listeners are called synchronously, on the thread that raised the event, as 1.x called `ContextEventLogger` and
     as javascript-sdk calls its event logger; a slow listener slows that call. READY, REFRESH, ERROR and CLOSE are
     raised after their future completes, so a listener may wait on it.
-  - Streams are best effort and asynchronous: a subscriber receives only events raised after it subscribes. When the
-    context or the client closes, its stream admits no new event (from any context), delivers what it admitted, then
-    calls `onComplete`.
+  - Streams are best effort and asynchronous, and never deliver inside the SDK call that raised the event or closed
+    the stream: a subscriber receives only events raised after it subscribes. A context's stream ends with its
+    `CloseEvent`, before `closeAsync()` completes. When the client closes, its stream admits no new event (from any
+    context), delivers what it admitted, then calls `onComplete`.
   - `close()` and `closeAsync()` never wait for stream delivery; `close()` called from a listener or subscriber starts
-    the close and returns, so it cannot deadlock.
+    the close and returns, so it cannot deadlock. `client.close()` from a callback cancels the client's delayed
+    publishes and refreshes instead of waiting for its scheduler.
 - Unchecked `ABsmartlyException` hierarchy (`ContextNotReadyException`, `ContextClosedException`,
   `ContextLoadException`, `UnitAlreadySetException`, `HttpStatusException`, `TransportException`,
   `RequestTimeoutException`, `DecodingException`). Blocking methods throw the cause, never `CompletionException`.

@@ -88,8 +88,8 @@ public final class Json {
 
 	/**
 	 * The JSON object a caller's object maps to (public fields and getters, or record components), as a map of plain
-	 * JSON values; a Map is returned as it is. Uses the same writer as the publish body, so the published JSON is the
-	 * same as for the equivalent Map. Throws IllegalArgumentException with {@code notAnObject} as its message if the
+	 * JSON values, exactly as the publish writes them, so targeting sees the same values as the collector. A Map with
+	 * String keys is returned as it is. Throws IllegalArgumentException with {@code notAnObject} as its message if the
 	 * value does not map to a JSON object.
 	 */
 	@SuppressWarnings("unchecked")
@@ -102,10 +102,12 @@ public final class Json {
 			}
 			return (java.util.Map<String, Object>) value;
 		}
+		// Written to JSON and read back, not convertValue: that keeps some Java values (a byte[]) where the publish
+		// writes their JSON form (a Base64 string), so targeting would see a different value than the collector.
 		final Object converted;
 		try {
-			converted = WRITER_MAPPER.convertValue(value, Object.class);
-		} catch (IllegalArgumentException e) {
+			converted = WRITER_MAPPER.readValue(WRITER.writeValueAsBytes(value), Object.class);
+		} catch (IOException | RuntimeException e) {
 			throw new IllegalArgumentException(notAnObject, e);
 		}
 		if (!(converted instanceof java.util.Map)) {

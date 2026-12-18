@@ -239,13 +239,23 @@ if (!project.hasProperty("skipJdk25")) {
 
 
 // Records (Java 16+) passed to track(String, Object) and setAttributes(Object): the SDK is compiled for Java 11, so this
-// test source set is compiled at release 17 and runs on JDK 17 and 21 (CI's records job), against the shaded jar, so
-// it exercises the relocated Jackson that applications get.
+// test source set is compiled at release 17 and runs on JDK 17 and 21 (CI's records job). Its classpath is what an
+// application gets: the shaded jar, its published runtime dependencies (the shadow configuration) and JUnit, so no
+// unshaded Jackson or SDK build output can mask a packaging regression.
+configurations {
+	recordsConsumer
+}
+
+dependencies {
+	recordsConsumer group: "org.junit.jupiter", name: "junit-jupiter-api", version: junitVersion
+	recordsConsumer group: "org.junit.jupiter", name: "junit-jupiter-engine", version: junitVersion
+}
+
 sourceSets {
 	records {
 		java.srcDir "src/records/java"
-		compileClasspath += files(shadowJar.archiveFile) + configurations.shadow + sourceSets.test.compileClasspath
-		runtimeClasspath += output + compileClasspath + sourceSets.test.runtimeClasspath
+		compileClasspath = files(shadowJar.archiveFile) + configurations.shadow + configurations.recordsConsumer
+		runtimeClasspath = output + compileClasspath
 	}
 }
 
@@ -266,8 +276,7 @@ tasks.named("compileRecordsJava") {
 		description = "Runs the records tests on a JDK ${feature} runtime, against the shaded jar."
 		group = "verification"
 		testClassesDirs = sourceSets.records.output.classesDirs
-		classpath = sourceSets.records.output + files(shadowJar.archiveFile) + configurations.shadow +
-				sourceSets.test.runtimeClasspath.filter { !it.path.contains("${File.separator}core-api${File.separator}build${File.separator}") }
+		classpath = sourceSets.records.runtimeClasspath
 		dependsOn shadowJar
 		javaLauncher = javaToolchains.launcherFor {
 			languageVersion = JavaLanguageVersion.of(feature)

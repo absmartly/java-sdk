@@ -46,7 +46,8 @@ All tests can be run at once with the following command:
 ```
 
 `:core-api:testRecordsJdk17` and `:core-api:testRecordsJdk21` run the records tests (`core-api/src/records`, compiled
-at release 17) against the shaded jar on those JDKs; CI's `records` job runs both. They are not part of `check`.
+at release 17) on those JDKs with an application's classpath: the shaded jar, its published dependencies and JUnit
+only. CI's `records` job runs both. They are not part of `check`.
 
 `r8-check` minifies a probe app with R8 against the jar's own consumer rules twice: against the JDK, then runs the
 minified probe; and against an Android-like library (only `java.base` and `java.logging`), where it is only minified, to

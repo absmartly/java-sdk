@@ -52,17 +52,15 @@ final class EventDispatcher {
 	}
 
 	// Loaded on the first call only: Flow and SubmissionPublisher need Android API 30.
-	@SuppressWarnings("unchecked")
 	synchronized java.util.concurrent.Flow.Publisher<ContextEvent> stream() {
-		if (publisher_ == null) {
+		if (stream_ == null) {
 			final EventStream stream = new EventStream(executor_);
 			if (streamClosed_) {
 				completeStream(stream);
 			}
 			stream_ = stream;
-			publisher_ = stream.publisher();
 		}
-		return (java.util.concurrent.Flow.Publisher<ContextEvent>) publisher_;
+		return (EventStream) stream_;
 	}
 
 	/**
@@ -96,34 +94,55 @@ final class EventDispatcher {
 
 	/**
 	 * Raises an event on the calling thread: offers it to this scope's and the parent scopes' streams that still admit
-	 * events (asynchronous, best effort), then calls this scope's and the parent scopes' listeners synchronously, in
-	 * that order, as 1.x called its ContextEventLogger.
+	 * events (delivered asynchronously, best effort), then calls the listeners of this scope and then of the parent
+	 * scopes synchronously, as 1.x called its ContextEventLogger. The listeners are those registered when delivery to
+	 * them starts: one registered by a listener of this event does not receive it.
 	 */
 	void dispatch(final Context context, final ContextEventLogger.EventType type, final @Nullable Object data) {
 		if (!hasReceivers()) {
 			return;
 		}
 		final ContextEvent event = toEvent(context, type, data);
+		submitToStreams(event);
+		notifyListeners(event);
+	}
+
+	/**
+	 * Raises this context's CLOSE: offers it to the streams and completes this scope's stream now, before the close
+	 * future completes, so the stream ends on CLOSE whatever that future's continuations do. Returns the listener
+	 * delivery, to run once the future has completed (so a listener may wait on it).
+	 */
+	Runnable close(final Context context) {
+		final ContextEvent event = toEvent(context, ContextEventLogger.EventType.Close, null);
+		submitToStreams(event);
+		closeStream();
+		return () -> notifyListeners(event);
+	}
+
+	private void submitToStreams(final ContextEvent event) {
 		for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
 			final Object stream = scope.stream_;
 			if (stream != null) {
 				((EventStream) stream).submit(event);
 			}
 		}
-		for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
-			scope.notifyListeners(event);
-		}
 	}
 
 	private void notifyListeners(final ContextEvent event) {
-		for (final EventListener listener : listeners_) {
-			enterCallback();
-			try {
-				listener.onEvent(event);
-			} catch (final RuntimeException e) {
-				log.error("ABsmartly event listener threw on {}", event.type(), e);
-			} finally {
-				exitCallback();
+		final List<Object[]> scopes = new ArrayList<Object[]>(2);
+		for (EventDispatcher scope = this; scope != null; scope = scope.parent_) {
+			scopes.add(scope.listeners_.toArray());
+		}
+		for (final Object[] listeners : scopes) {
+			for (final Object listener : listeners) {
+				enterCallback();
+				try {
+					((EventListener) listener).onEvent(event);
+				} catch (final RuntimeException e) {
+					log.error("ABsmartly event listener threw on {}", event.type(), e);
+				} finally {
+					exitCallback();
+				}
 			}
 		}
 	}
@@ -215,8 +234,6 @@ final class EventDispatcher {
 	private final List<EventListener> listeners_ = new CopyOnWriteArrayList<EventListener>();
 	// An EventStream once stream() was called; typed Object so this class never links Flow types eagerly.
 	private volatile @Nullable Object stream_;
-	// The publisher stream() returns, the same on every call. Guarded by this.
-	private @Nullable Object publisher_;
 	// Guarded by this.
 	private boolean streamClosed_;
 }

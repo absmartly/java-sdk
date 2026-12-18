@@ -72,6 +72,16 @@ class RecordsTest {
 		assertEquals(goals(bodies.get(1)), goals(bodies.get(0)));
 	}
 
+	record Binary(byte[] bytes) {}
+
+	@Test
+	void aRecordWithBinaryTargetsOnItsJsonValue() {
+		try (Context context = context()) {
+			context.setAttributes(new Binary(new byte[]{1, 2}));
+			assertEquals("AQI=", context.attribute("bytes"));
+		}
+	}
+
 	@Test
 	void aRecordSetsTheSameAttributesAsTheEquivalentMap() {
 		try (Context context = context()) {

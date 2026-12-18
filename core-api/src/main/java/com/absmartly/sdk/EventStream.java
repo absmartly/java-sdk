@@ -9,17 +9,39 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.absmartly.sdk.event.ContextEvent;
+import com.absmartly.sdk.internal.AsyncExecutor;
 
 /**
  * The {@link Flow.Publisher} behind {@code events()}: a {@link SubmissionPublisher} that delivers asynchronously on the
- * SDK executor. A subscriber that falls more than {@link Flow#defaultBufferSize()} events behind loses the newest
- * events (logged) rather than blocking the thread that caused them.
+ * client's executor, never on the thread that raised the event or closed the stream (see {@link #offStack}). A
+ * subscriber that falls more than {@link Flow#defaultBufferSize()} events behind loses the newest events (logged)
+ * rather than blocking the thread that caused them.
  */
-final class EventStream {
+final class EventStream implements Flow.Publisher<ContextEvent> {
 	private static final Logger log = LoggerFactory.getLogger(EventStream.class);
 
 	EventStream(final Executor executor) {
-		this(new SubmissionPublisher<ContextEvent>(executor, Flow.defaultBufferSize()));
+		this(new SubmissionPublisher<ContextEvent>(offStack(executor), Flow.defaultBufferSize()));
+	}
+
+	/**
+	 * Runs each task on {@code executor}, except one the executor would run inline, before {@code execute} returns
+	 * (for example {@code Runnable::run}): that one goes to the SDK's own pool. So no subscriber code ever runs inside
+	 * the SDK call that raised an event or closed the stream, whatever executor the client was given.
+	 */
+	static Executor offStack(final Executor executor) {
+		return task -> {
+			final Thread caller = Thread.currentThread();
+			final java.util.concurrent.atomic.AtomicBoolean returned = new java.util.concurrent.atomic.AtomicBoolean();
+			executor.execute(() -> {
+				if (!returned.get() && (Thread.currentThread() == caller)) {
+					AsyncExecutor.get().execute(task);
+				} else {
+					task.run();
+				}
+			});
+			returned.set(true);
+		};
 	}
 
 	// For tests: a publisher that closes between the isClosed check and the offer.
@@ -27,9 +49,9 @@ final class EventStream {
 		publisher_ = publisher;
 	}
 
-	Flow.Publisher<ContextEvent> publisher() {
-		return subscriber -> publisher_.subscribe(new CallbackSubscriber(
-				java.util.Objects.requireNonNull(subscriber, "subscriber")));
+	@Override
+	public void subscribe(final Flow.Subscriber<? super ContextEvent> subscriber) {
+		publisher_.subscribe(new CallbackSubscriber(java.util.Objects.requireNonNull(subscriber, "subscriber")));
 	}
 
 	// Marks the subscriber's callbacks as SDK callbacks, so a close() called from one never waits on delivery (see

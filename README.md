@@ -343,9 +343,9 @@ The SDK targets Java 11, so these examples cast explicitly, as in `((ExposureEve
 `ContextEventLogger` and as javascript-sdk calls its event logger: a context's listeners first, then its client's. A
 slow listener slows the call that raised the event (`treatment`, `track`, a publish completion...), so keep them fast;
 an exception a listener throws is logged and ignored. `ReadyEvent`, `RefreshEvent`, `CloseEvent` and the `ErrorEvent`
-of a failed load or refresh are raised after the matching future (`readyAsync()`, `refreshAsync()`, `closeAsync()`)
-completes and its continuations have run, so a listener may wait on that future. A listener added inside a callback
-receives the events raised after it is added.
+of a failed load or refresh reach listeners after the matching future (`readyAsync()`, `refreshAsync()`,
+`closeAsync()`) completes and its continuations have run, so a listener may wait on that future. A listener added
+while an event is being delivered (from a callback) receives the events raised after it, not that one.
 
 **Streams** (`client.events()`, `context.events()`) are a best-effort, asynchronous
 `java.util.concurrent.Flow.Publisher<ContextEvent>`, delivered on the client's executor (Android API 30+; use `onEvent`
@@ -353,12 +353,17 @@ below that):
 
 - a subscriber receives only the events raised after it subscribes;
 - a subscriber more than `Flow.defaultBufferSize()` events behind loses the newest ones (logged);
-- when the context closes (after its `CloseEvent`) or the client closes, the stream admits no new event, from any
-  context, delivers the ones it admitted before, then calls `onComplete`.
+- delivery never runs inside the SDK call that raised the event or closed the stream, even with an inline
+  executor such as `Runnable::run`;
+- a context's stream ends with its `CloseEvent`: it admits that event and completes before `closeAsync()` completes,
+  so nothing a continuation of that future does reaches it;
+- when the client closes, its stream admits no new event, from any context, delivers the ones it admitted before,
+  then calls `onComplete`.
 
 `close()` and `closeAsync()` never wait for stream delivery. Called from inside a listener or a subscriber, `close()`
 starts the close and returns at once (use `closeAsync()` there to learn the outcome), so closing from a callback cannot
-deadlock.
+deadlock. `client.close()` called from a callback does not wait for the client's scheduler either, but cancels its
+delayed tasks (a pending automatic publish or refresh), so no SDK work starts after it returns.
 
 ### Errors
 
