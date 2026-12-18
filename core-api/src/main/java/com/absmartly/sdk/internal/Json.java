@@ -105,8 +105,10 @@ public final class Json {
 		// Written to JSON and read back, not convertValue: that keeps some Java values (a byte[]) where the publish
 		// writes their JSON form (a Base64 string), so targeting would see a different value than the collector.
 		final Object converted;
-		try {
-			converted = WRITER_MAPPER.readValue(WRITER.writeValueAsBytes(value), Object.class);
+		try (com.fasterxml.jackson.core.JsonParser parser = WRITER_MAPPER.getFactory()
+				.createParser(WRITER.writeValueAsBytes(value))) {
+			parser.nextToken();
+			converted = readExact(parser);
 		} catch (IOException | RuntimeException e) {
 			throw new IllegalArgumentException(notAnObject, e);
 		}
@@ -114,6 +116,49 @@ public final class Json {
 			throw new IllegalArgumentException(notAnObject);
 		}
 		return (java.util.Map<String, Object>) converted;
+	}
+
+	// A JSON value as Maps, Lists, Strings, Booleans, numbers and null, with every number written back exactly as it
+	// was read: a decimal is a Double when that Double writes the same text (10.5), else a BigDecimal (1.10,
+	// 12345678901234567.89); an integer is an Integer, Long or BigInteger, as Jackson reads it. So the value publishes
+	// as the same JSON it came from.
+	private static Object readExact(final com.fasterxml.jackson.core.JsonParser parser) throws IOException {
+		switch (parser.currentToken()) {
+		case START_OBJECT: {
+			final java.util.Map<String, Object> map = new java.util.LinkedHashMap<String, Object>();
+			while (parser.nextToken() == com.fasterxml.jackson.core.JsonToken.FIELD_NAME) {
+				final String name = parser.getCurrentName();
+				parser.nextToken();
+				map.put(name, readExact(parser));
+			}
+			return map;
+		}
+		case START_ARRAY: {
+			final java.util.List<Object> list = new java.util.ArrayList<Object>();
+			while (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.END_ARRAY) {
+				list.add(readExact(parser));
+			}
+			return list;
+		}
+		case VALUE_STRING:
+			return parser.getText();
+		case VALUE_NUMBER_INT:
+			return parser.getNumberValue();
+		case VALUE_NUMBER_FLOAT: {
+			final String text = parser.getText();
+			final double asDouble = parser.getDoubleValue();
+			return (Double.isFinite(asDouble) && Double.toString(asDouble).equals(text)) ? (Object) asDouble
+					: parser.getDecimalValue();
+		}
+		case VALUE_TRUE:
+			return Boolean.TRUE;
+		case VALUE_FALSE:
+			return Boolean.FALSE;
+		case VALUE_NULL:
+			return null;
+		default:
+			throw new IOException("Unexpected JSON token " + parser.currentToken());
+		}
 	}
 
 	/** Converts a parsed JSON value (maps, lists, strings, numbers, booleans) to {@code type}. */

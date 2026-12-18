@@ -29,7 +29,8 @@ support window.
     the stream: a subscriber receives only events raised after it subscribes. A context's stream ends with its
     `CloseEvent`, before `closeAsync()` completes. When the client closes, its stream admits no new event (from any
     context), delivers what it admitted, then calls `onComplete`.
-  - `close()` and `closeAsync()` never wait for stream delivery; `close()` called from a listener or subscriber starts
+  - `close()` and `closeAsync()` never wait for stream delivery (unless the client's executor's `execute()` itself waits
+    for the task); `close()` called from a listener or subscriber starts
     the close and returns, so it cannot deadlock. `client.close()` from a callback cancels the client's delayed
     publishes and refreshes instead of waiting for its scheduler.
 - Unchecked `ABsmartlyException` hierarchy (`ContextNotReadyException`, `ContextClosedException`,

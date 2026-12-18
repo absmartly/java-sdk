@@ -2226,6 +2226,42 @@ class ABsmartlyClientTest extends TestUtils {
 		public Base item = new Sub();
 	}
 
+	public static final class Amounts {
+		public java.math.BigDecimal total = new java.math.BigDecimal("12345678901234567.89");
+		public List<java.math.BigDecimal> parts = List.of(new java.math.BigDecimal("1.10"));
+		public double rate = 10.5;
+		public float ratio = 0.1f;
+		public long big = Long.MAX_VALUE;
+		public java.math.BigInteger huge = new java.math.BigInteger("123456789012345678901234567890");
+	}
+
+	// Numbers keep their exact JSON: a BigDecimal is not rounded through a Double.
+	@Test
+	void anObjectPublishesNumbersExactlyAsTheEquivalentMap() throws Exception {
+		final FakeTransport withObject = FakeTransport.ok(CONTEXT_JSON);
+		try (Context context = client(withObject).context(SESSION)) {
+			context.track("g", new Amounts());
+		}
+		final Map<String, Object> map = new java.util.LinkedHashMap<>();
+		map.put("total", new java.math.BigDecimal("12345678901234567.89"));
+		map.put("parts", List.of(new java.math.BigDecimal("1.10")));
+		map.put("rate", 10.5);
+		map.put("ratio", 0.1f);
+		map.put("big", Long.MAX_VALUE);
+		map.put("huge", new java.math.BigInteger("123456789012345678901234567890"));
+		final FakeTransport withMap = FakeTransport.ok(CONTEXT_JSON);
+		try (Context context = client(withMap).context(SESSION)) {
+			context.track("g", map);
+		}
+		assertEquals(putBody(withMap), putBody(withObject));
+		assertTrue(putBody(withObject).contains("\"total\":12345678901234567.89"), putBody(withObject));
+		assertTrue(putBody(withObject).contains("\"parts\":[1.10]"), putBody(withObject));
+		final Context context = client(FakeTransport.ok(CONTEXT_JSON)).newContext(SESSION);
+		context.setAttributes(new Amounts());
+		assertEquals(10.5, context.attribute("rate"));
+		assertEquals(new java.math.BigDecimal("12345678901234567.89"), context.attribute("total"));
+	}
+
 	@Test
 	void anObjectWithASupertypeFieldPublishesItsRuntimeProperties() throws Exception {
 		final FakeTransport withObject = FakeTransport.ok(CONTEXT_JSON);

@@ -360,7 +360,9 @@ below that):
 - when the client closes, its stream admits no new event, from any context, delivers the ones it admitted before,
   then calls `onComplete`.
 
-`close()` and `closeAsync()` never wait for stream delivery. Called from inside a listener or a subscriber, `close()`
+`close()` and `closeAsync()` never wait for stream delivery, as long as the client's executor does not itself wait
+for the tasks it is given (an executor whose `execute()` blocks until the task has run elsewhere makes the caller wait
+for it). Called from inside a listener or a subscriber, `close()`
 starts the close and returns at once (use `closeAsync()` there to learn the outcome), so closing from a callback cannot
 deadlock. `client.close()` called from a callback does not wait for the client's scheduler either, but cancels its
 delayed tasks (a pending automatic publish or refresh), so no SDK work starts after it returns.
