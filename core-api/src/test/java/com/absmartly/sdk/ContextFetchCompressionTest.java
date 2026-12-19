@@ -6,7 +6,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -16,12 +19,12 @@ import org.junit.jupiter.api.Test;
 
 import com.sun.net.httpserver.HttpServer;
 
-import com.absmartly.sdk.json.ContextData;
+import com.absmartly.sdk.internal.Json;
+import com.absmartly.sdk.internal.json.ContextPayload;
 
 /**
- * The context fetch through the real {@link DefaultHTTPClient}: the GET advertises gzip and br (org.brotli:dec is on
- * the test classpath), and a gzip, br or uncompressed body is used, on create and on refresh. testHttpClientNext also
- * runs these on httpclient5 5.6, whose own compression handling must stay off.
+ * The context fetch through the real {@link JdkHttpTransport}: the GET advertises gzip and br (org.brotli:dec is on
+ * the test classpath), and a gzip, br or uncompressed body is used, on create and on refresh.
  */
 class ContextFetchCompressionTest extends TestUtils {
 	private HttpServer server;
@@ -36,14 +39,17 @@ class ContextFetchCompressionTest extends TestUtils {
 		server.createContext("/context", exchange -> {
 			final String accept = exchange.getRequestHeaders().getFirst("Accept-Encoding");
 			acceptEncodings.add(accept != null ? accept : "<none>");
+			final InputStream request = exchange.getRequestBody();
+			while (request.read() != -1) {}
 
+			final byte[] response = "PUT".equals(exchange.getRequestMethod()) ? new byte[0] : body;
 			exchange.getResponseHeaders().set("Content-Type", "application/json");
-			if (contentEncoding != null) {
+			if ((contentEncoding != null) && (response.length > 0)) {
 				exchange.getResponseHeaders().set("Content-Encoding", contentEncoding);
 			}
-			exchange.sendResponseHeaders(200, body.length);
+			exchange.sendResponseHeaders(200, (response.length > 0) ? response.length : -1);
 			try (OutputStream os = exchange.getResponseBody()) {
-				os.write(body);
+				os.write(response);
 			}
 		});
 		// Always answers gzip, whatever was asked: the raw-body paths must return it as received.
@@ -73,35 +79,39 @@ class ContextFetchCompressionTest extends TestUtils {
 	private static final byte[] RAW = "{\"raw\":true}".getBytes(StandardCharsets.UTF_8);
 
 	@Test
-	void rawPathsReturnTheBodyAsReceivedAndHttpClientAddsNoAcceptEncoding() throws Exception {
-		final DefaultHTTPClient client = DefaultHTTPClient.create(DefaultHTTPClientConfig.create());
+	void rawPathsReturnTheBodyAsReceivedAndAddNoAcceptEncoding() throws Exception {
+		final JdkHttpTransport transport = JdkHttpTransport.create();
 		try {
 			final byte[] gzipped = gzip(RAW);
-			final String url = endpoint + "/raw";
+			final URI uri = URI.create(endpoint + "/raw");
 
-			assertArrayEquals(gzipped, client.get(url, null, mapOf("Accept-Encoding", "identity")).get().getContent());
+			assertArrayEquals(gzipped, transport.send(new Transport.Request("GET", uri,
+					mapOf("accept-encoding", "identity"), null)).get(5, TimeUnit.SECONDS).body());
 			assertEquals("identity", acceptEncodings.poll(5, TimeUnit.SECONDS));
 
-			assertArrayEquals(gzipped, client.put(url, null, null, RAW).get().getContent());
+			assertArrayEquals(gzipped, transport.send(new Transport.Request("PUT", uri,
+					Collections.<String, String> emptyMap(), RAW)).get(5, TimeUnit.SECONDS).body());
 			assertEquals("<none>", acceptEncodings.poll(5, TimeUnit.SECONDS));
 
-			assertArrayEquals(gzipped, client.post(url, null, null, RAW).get().getContent());
-			assertEquals("<none>", acceptEncodings.poll(5, TimeUnit.SECONDS));
-
-			assertArrayEquals(RAW, client.get(url, null, null).get().getContent());
+			assertArrayEquals(RAW, transport.send(new Transport.Request("GET", uri,
+					Collections.<String, String> emptyMap(), null)).get(5, TimeUnit.SECONDS).body());
 			assertEquals("gzip, br", acceptEncodings.poll(5, TimeUnit.SECONDS));
 		} finally {
-			client.close();
+			transport.close();
 		}
 	}
 
-	private ABSmartly sdk() {
-		return ABSmartly.builder()
-				.endpoint(endpoint)
+	private ABsmartlyClient client() {
+		return ABsmartlyClient.builder()
+				.endpoint(URI.create(endpoint))
 				.apiKey("test-api-key")
 				.application("website")
 				.environment("test")
 				.build();
+	}
+
+	private static ContextOptions options() {
+		return ContextOptions.builder().unit("session_id", "123").build();
 	}
 
 	private void serve(final byte[] bytes, final String encoding) {
@@ -110,20 +120,18 @@ class ContextFetchCompressionTest extends TestUtils {
 	}
 
 	@Test
-	void advertisesGzipAndBrOnCreateAndRefresh() throws Exception {
+	void advertisesGzipAndBrOnCreateAndRefreshButNotOnPublish() throws Exception {
 		serve(getResourceBytes("context.json"), null);
 
-		final ABSmartly sdk = sdk();
-		try {
-			final Context context = sdk.createContext(ContextConfig.create().setUnit("session_id", "123"));
-			context.waitUntilReady();
+		try (ABsmartlyClient client = client(); Context context = client.context(options())) {
 			assertEquals("gzip, br", acceptEncodings.poll(5, TimeUnit.SECONDS));
 
 			context.refresh();
 			assertEquals("gzip, br", acceptEncodings.poll(5, TimeUnit.SECONDS));
-			context.close();
-		} finally {
-			sdk.close();
+
+			context.track("goal");
+			context.publish();
+			assertEquals("<none>", acceptEncodings.poll(5, TimeUnit.SECONDS));
 		}
 	}
 
@@ -131,20 +139,13 @@ class ContextFetchCompressionTest extends TestUtils {
 	void decodesGzipOnCreateAndRefresh() throws Exception {
 		serve(gzip(getResourceBytes("context.json")), "gzip");
 
-		final ABSmartly sdk = sdk();
-		try {
-			final Context context = sdk.createContext(ContextConfig.create().setUnit("session_id", "123"));
-			context.waitUntilReady();
-			assertFalse(context.isFailed());
-			assertArrayEquals(experimentNames("context.json"), context.getExperiments());
+		try (ABsmartlyClient client = client(); Context context = client.context(options())) {
+			assertEquals(ContextState.READY, context.state());
+			assertEquals(experimentNames("context.json"), context.experiments());
 
 			serve(gzip(getResourceBytes("refreshed.json")), "gzip");
 			context.refresh();
-			assertFalse(context.isFailed());
-			assertArrayEquals(experimentNames("refreshed.json"), context.getExperiments());
-			context.close();
-		} finally {
-			sdk.close();
+			assertEquals(experimentNames("refreshed.json"), context.experiments());
 		}
 	}
 
@@ -152,19 +153,13 @@ class ContextFetchCompressionTest extends TestUtils {
 	void decodesBrotliOnCreateAndRefresh() throws Exception {
 		serve(getResourceBytes("context.json.br"), "br");
 
-		final ABSmartly sdk = sdk();
-		try {
-			final Context context = sdk.createContext(ContextConfig.create().setUnit("session_id", "123"));
-			context.waitUntilReady();
-			assertFalse(context.isFailed());
-			assertArrayEquals(experimentNames("context.json"), context.getExperiments());
+		try (ABsmartlyClient client = client(); Context context = client.context(options())) {
+			assertEquals(ContextState.READY, context.state());
+			assertEquals(experimentNames("context.json"), context.experiments());
 
 			serve(getResourceBytes("refreshed.json.br"), "br");
 			context.refresh();
-			assertArrayEquals(experimentNames("refreshed.json"), context.getExperiments());
-			context.close();
-		} finally {
-			sdk.close();
+			assertEquals(experimentNames("refreshed.json"), context.experiments());
 		}
 	}
 
@@ -172,25 +167,18 @@ class ContextFetchCompressionTest extends TestUtils {
 	void usesAnUncompressedBody() throws Exception {
 		serve(getResourceBytes("context.json"), null);
 
-		final ABSmartly sdk = sdk();
-		try {
-			final Context context = sdk.createContext(ContextConfig.create().setUnit("session_id", "123"));
-			context.waitUntilReady();
-			assertFalse(context.isFailed());
-			assertArrayEquals(experimentNames("context.json"), context.getExperiments());
-			context.close();
-		} finally {
-			sdk.close();
+		try (ABsmartlyClient client = client(); Context context = client.context(options())) {
+			assertEquals(ContextState.READY, context.state());
+			assertEquals(experimentNames("context.json"), context.experiments());
 		}
 	}
 
-	private static String[] experimentNames(final String resource) {
-		final byte[] bytes = getResourceBytes(resource);
-		final ContextData data = new DefaultContextDataDeserializer().deserialize(bytes, 0, bytes.length);
+	private static List<String> experimentNames(final String resource) {
+		final ContextPayload data = Json.decodeContext(getResourceBytes(resource));
 		final String[] names = new String[data.experiments.length];
 		for (int i = 0; i < names.length; ++i) {
 			names[i] = data.experiments[i].name;
 		}
-		return names;
+		return java.util.Arrays.asList(names);
 	}
 }

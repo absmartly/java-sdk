@@ -19,11 +19,11 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import com.absmartly.sdk.SwitchbackTestSupport.MutableClock;
-import com.absmartly.sdk.java.time.Clock;
-import com.absmartly.sdk.json.ContextData;
-import com.absmartly.sdk.json.Experiment;
-import com.absmartly.sdk.json.Exposure;
-import com.absmartly.sdk.json.PublishEvent;
+import com.absmartly.sdk.internal.Clock;
+import com.absmartly.sdk.internal.json.ContextPayload;
+import com.absmartly.sdk.internal.json.Experiment;
+import com.absmartly.sdk.internal.json.ExposurePayload;
+import com.absmartly.sdk.internal.json.PublishPayload;
 
 class ContextAttributeRevalidationTest extends TestUtils {
 	static final String EXP = "exp_test_ab";
@@ -77,9 +77,9 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	}
 
 	// audience_strict_context.json: EXP is a strict "age >= 20" audience that assigns SESSION_ID variant 1.
-	ContextData data(String audience, boolean strict, String assignmentRules) {
+	ContextPayload data(String audience, boolean strict, String assignmentRules) {
 		final byte[] bytes = getResourceBytes("audience_strict_context.json");
-		final ContextData data = new DefaultContextDataDeserializer().deserialize(bytes, 0, bytes.length);
+		final ContextPayload data = new TestJson.Deserializer().deserialize(bytes, 0, bytes.length);
 		for (final Experiment experiment : data.experiments) {
 			if (experiment.name.equals(EXP)) {
 				experiment.audience = audience;
@@ -90,23 +90,23 @@ class ContextAttributeRevalidationTest extends TestUtils {
 		return data;
 	}
 
-	ContextData strictData() {
+	ContextPayload strictData() {
 		return data(AGE_AUDIENCE, true, null);
 	}
 
-	Context create(ContextData data) {
-		return Context.create(clock, ContextConfig.create().setUnit("session_id", SESSION_ID), scheduler,
+	Context create(ContextPayload data) {
+		return TestContexts.create(clock, TestContextConfig.create().setUnit("session_id", SESSION_ID), scheduler,
 				CompletableFuture.completedFuture(data), dataProvider, eventHandler, null, new DefaultVariableParser(),
 				matcher);
 	}
 
-	List<Exposure> publishedExposures(Context context) {
+	List<ExposurePayload> publishedExposures(Context context) {
 		context.publish();
-		final ArgumentCaptor<PublishEvent> captor = ArgumentCaptor.forClass(PublishEvent.class);
+		final ArgumentCaptor<PublishPayload> captor = ArgumentCaptor.forClass(PublishPayload.class);
 		verify(eventHandler, Mockito.timeout(5000).times(1)).publish(any(), captor.capture());
-		final List<Exposure> result = new ArrayList<Exposure>();
+		final List<ExposurePayload> result = new ArrayList<ExposurePayload>();
 		if (captor.getValue().exposures != null) {
-			for (final Exposure exposure : captor.getValue().exposures) {
+			for (final ExposurePayload exposure : captor.getValue().exposures) {
 				if (exposure.name.equals(EXP)) {
 					result.add(exposure);
 				}
@@ -117,9 +117,9 @@ class ContextAttributeRevalidationTest extends TestUtils {
 
 	void readRepeatedly(Context context, int expectedVariant) {
 		for (int i = 0; i < READS; ++i) {
-			assertEquals(expectedVariant, context.getTreatment(EXP));
+			assertEquals(expectedVariant, context.treatment(EXP));
 			assertEquals(expectedVariant, context.peekTreatment(EXP));
-			assertEquals(expectedVariant == 1 ? 1 : null, context.getVariableValue("banner.border", null));
+			assertEquals(expectedVariant == 1 ? 1 : null, context.variableValue("banner.border", null));
 			assertEquals(expectedVariant == 1 ? 1 : null, context.peekVariableValue("banner.border", null));
 		}
 	}
@@ -128,7 +128,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void readsAfterAnUnrelatedAttributeEvaluateTheAudienceOnce() {
 		final Context context = create(strictData());
 		context.setAttribute("age", 25);
-		assertEquals(1, context.getTreatment(EXP));
+		assertEquals(1, context.treatment(EXP));
 
 		matcher.reset();
 		context.setAttribute("country", "PT");
@@ -142,7 +142,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void readsWithoutAnAttributeChangeEvaluateNothing() {
 		final Context context = create(strictData());
 		context.setAttribute("age", 25);
-		assertEquals(1, context.getTreatment(EXP));
+		assertEquals(1, context.treatment(EXP));
 
 		matcher.reset();
 		readRepeatedly(context, 1);
@@ -155,7 +155,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void everyAttributeChangeIsCheckedOnceOnTheNextRead() {
 		final Context context = create(strictData());
 		context.setAttribute("age", 25);
-		assertEquals(1, context.getTreatment(EXP));
+		assertEquals(1, context.treatment(EXP));
 
 		matcher.reset();
 		for (int change = 1; change <= 3; ++change) {
@@ -169,7 +169,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void readsAfterAnUnrelatedAttributeResolveTheRulesOnce() {
 		final Context context = create(data(AGE_AUDIENCE, true, US_RULE));
 		context.setAttribute("age", 25);
-		assertEquals(1, context.getTreatment(EXP));
+		assertEquals(1, context.treatment(EXP));
 
 		matcher.reset();
 		context.setAttribute("country", "PT");
@@ -183,7 +183,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void readsAfterAnUnrelatedAttributeResolveAWinningRuleOnce() {
 		final Context context = create(data(AGE_AUDIENCE, true, US_RULE));
 		context.setAttribute("country", "US");
-		assertEquals(0, context.getTreatment(EXP));
+		assertEquals(0, context.treatment(EXP));
 
 		matcher.reset();
 		context.setAttribute("visit", 1);
@@ -191,7 +191,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 
 		assertEquals(1, matcher.rules.get());
 		assertEquals(0, matcher.audiences.get());
-		final List<Exposure> exposures = publishedExposures(context);
+		final List<ExposurePayload> exposures = publishedExposures(context);
 		assertEquals(1, exposures.size());
 		assertTrue(exposures.get(0).ruleOverride);
 	}
@@ -202,12 +202,11 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void anAttributeThatFlipsTheStrictAudienceChangesTheVariantAndReExposes() {
 		final Context context = create(strictData());
 		context.setAttribute("age", 25);
-		assertEquals(1, context.getTreatment(EXP));
+		assertEquals(1, context.treatment(EXP));
 
 		matcher.reset();
 		context.setAttribute("age", 10);
 		readRepeatedly(context, 0);
-		// One read-path check finds the mismatch, the rebuild evaluates the audience once more.
 		assertEquals(2, matcher.audiences.get());
 
 		matcher.reset();
@@ -215,7 +214,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 		readRepeatedly(context, 1);
 		assertEquals(2, matcher.audiences.get());
 
-		final List<Exposure> exposures = publishedExposures(context);
+		final List<ExposurePayload> exposures = publishedExposures(context);
 		assertEquals(3, exposures.size());
 		assertEquals(1, exposures.get(0).variant);
 		assertFalse(exposures.get(0).audienceMismatch);
@@ -230,12 +229,12 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void anAttributeThatFlipsANonStrictAudienceKeepsTheVariantAndReExposesTheMismatch() {
 		final Context context = create(data(AGE_AUDIENCE, false, null));
 		context.setAttribute("age", 25);
-		assertEquals(1, context.getTreatment(EXP));
+		assertEquals(1, context.treatment(EXP));
 
 		context.setAttribute("age", 10);
 		readRepeatedly(context, 1);
 
-		final List<Exposure> exposures = publishedExposures(context);
+		final List<ExposurePayload> exposures = publishedExposures(context);
 		assertEquals(2, exposures.size());
 		assertFalse(exposures.get(0).audienceMismatch);
 		assertTrue(exposures.get(1).audienceMismatch);
@@ -246,14 +245,14 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void anAttributeThatMakesARuleMatchChangesTheVariant() {
 		final Context context = create(data(AGE_AUDIENCE, true, US_RULE));
 		context.setAttribute("age", 25);
-		assertEquals(1, context.getTreatment(EXP));
+		assertEquals(1, context.treatment(EXP));
 		context.setAttribute("country", "PT");
 		readRepeatedly(context, 1);
 
 		context.setAttribute("country", "US");
 		readRepeatedly(context, 0);
 
-		final List<Exposure> exposures = publishedExposures(context);
+		final List<ExposurePayload> exposures = publishedExposures(context);
 		assertEquals(2, exposures.size());
 		assertEquals(0, exposures.get(1).variant);
 		assertTrue(exposures.get(1).ruleOverride);
@@ -266,7 +265,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void aRefreshThatChangesTheAudienceIsCheckedAgainAfterAnAttributeChange() {
 		final Context context = create(strictData());
 		context.setAttribute("age", 25);
-		assertEquals(1, context.getTreatment(EXP));
+		assertEquals(1, context.treatment(EXP));
 		context.setAttribute("country", "PT");
 		readRepeatedly(context, 1);
 
@@ -283,7 +282,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void aRefreshThatChangesTheAudienceKeepsAnAssignmentBuiltAfterTheLastAttribute() {
 		final Context context = create(strictData());
 		context.setAttribute("age", 25);
-		assertEquals(1, context.getTreatment(EXP));
+		assertEquals(1, context.treatment(EXP));
 
 		when(dataProvider.getContextData()).thenReturn(CompletableFuture
 				.completedFuture(data("{\"filter\":[{\"gte\":[{\"var\":\"age\"},{\"value\":40}]}]}", true, null)));
@@ -297,7 +296,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void aRefreshWithAnUnchangedAudienceIsCheckedOnceMore() {
 		final Context context = create(strictData());
 		context.setAttribute("age", 25);
-		assertEquals(1, context.getTreatment(EXP));
+		assertEquals(1, context.treatment(EXP));
 		context.setAttribute("country", "PT");
 		readRepeatedly(context, 1);
 
@@ -315,7 +314,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 		final Context context = create(strictData());
 		context.setAttribute("age", 10);
 		context.setCustomAssignment(EXP, 1);
-		assertEquals(0, context.getTreatment(EXP));
+		assertEquals(0, context.treatment(EXP));
 		context.setAttribute("visit", 1);
 		readRepeatedly(context, 0);
 
@@ -326,7 +325,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 		context.setAttribute("visit", 2);
 		readRepeatedly(context, 0);
 
-		final List<Exposure> exposures = publishedExposures(context);
+		final List<ExposurePayload> exposures = publishedExposures(context);
 		assertEquals(3, exposures.size());
 		assertTrue(exposures.get(0).audienceMismatch);
 		assertTrue(exposures.get(1).custom);
@@ -337,7 +336,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void concurrentReadersAfterOneAttributeChangeEachCheckAtMostOnce() throws Exception {
 		final Context context = create(strictData());
 		context.setAttribute("age", 25);
-		assertEquals(1, context.getTreatment(EXP));
+		assertEquals(1, context.treatment(EXP));
 		matcher.reset();
 		context.setAttribute("country", "PT");
 
@@ -350,7 +349,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 				try {
 					barrier.await();
 					for (int i = 0; i < 2000; ++i) {
-						assertEquals(1, context.getTreatment(EXP));
+						assertEquals(1, context.treatment(EXP));
 					}
 				} catch (Throwable e) {
 					failure.compareAndSet(null, e);
@@ -375,7 +374,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void concurrentReadersAndAttributeFlipsSettleOnTheLastValue() throws Exception {
 		final Context context = create(strictData());
 		context.setAttribute("age", 25);
-		assertEquals(1, context.getTreatment(EXP));
+		assertEquals(1, context.treatment(EXP));
 
 		final int readers = 6;
 		final CyclicBarrier barrier = new CyclicBarrier(readers + 1);
@@ -388,7 +387,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 					for (int i = 0; i < 5000; ++i) {
 						final int variant = context.peekTreatment(EXP);
 						assertTrue(variant == 0 || variant == 1);
-						context.getTreatment(EXP);
+						context.treatment(EXP);
 					}
 				} catch (Throwable e) {
 					failure.compareAndSet(null, e);
@@ -420,7 +419,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 	void readsBetweenAttributeChangesServeTheCurrentVariant() throws Exception {
 		final Context context = create(strictData());
 		context.setAttribute("age", 25);
-		assertEquals(1, context.getTreatment(EXP));
+		assertEquals(1, context.treatment(EXP));
 
 		// Even: the setAttribute for this phase has completed; odd: one is in progress.
 		final AtomicInteger phase = new AtomicInteger(0);
@@ -472,8 +471,8 @@ class ContextAttributeRevalidationTest extends TestUtils {
 		final Experiment experiment = ContextSwitchbackTest.switchback(2, ContextSwitchbackTest.HOUR);
 		experiment.audience = AGE_AUDIENCE;
 		experiment.audienceStrict = true;
-		final Context context = Context.create(sbClock,
-				ContextConfig.create().setUnit(ContextSwitchbackTest.UNIT_TYPE, ContextSwitchbackTest.UID)
+		final Context context = TestContexts.create(sbClock,
+				TestContextConfig.create().setUnit(ContextSwitchbackTest.UNIT_TYPE, ContextSwitchbackTest.UID)
 						.setAttribute(ContextSwitchbackTest.CLUSTER_PATH, ContextSwitchbackTest.CLUSTER_KEY)
 						.setAttribute("age", 25),
 				scheduler, CompletableFuture.completedFuture(ContextSwitchbackTest.dataOf(experiment)), dataProvider,
@@ -482,7 +481,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 		final int[] expected = ContextSwitchbackTest.EXPECTED_2_ARMS;
 		for (int period = 0; period < 2; ++period) {
 			sbClock.now = ContextSwitchbackTest.ANCHOR + period * ContextSwitchbackTest.HOUR;
-			assertEquals(expected[period], context.getTreatment("exp_sb"));
+			assertEquals(expected[period], context.treatment("exp_sb"));
 		}
 
 		matcher.reset();
@@ -490,7 +489,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 		for (int i = 0; i < READS; ++i) {
 			for (int period = 0; period < 2; ++period) {
 				sbClock.now = ContextSwitchbackTest.ANCHOR + period * ContextSwitchbackTest.HOUR;
-				assertEquals(expected[period], context.getTreatment("exp_sb"));
+				assertEquals(expected[period], context.treatment("exp_sb"));
 			}
 		}
 		assertEquals(2, matcher.audiences.get());
@@ -498,7 +497,7 @@ class ContextAttributeRevalidationTest extends TestUtils {
 		context.setAttribute("age", 10);
 		for (int period = 0; period < 2; ++period) {
 			sbClock.now = ContextSwitchbackTest.ANCHOR + period * ContextSwitchbackTest.HOUR;
-			assertEquals(0, context.getTreatment("exp_sb"));
+			assertEquals(0, context.treatment("exp_sb"));
 		}
 	}
 }

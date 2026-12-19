@@ -1,5 +1,134 @@
 # Changelog
 
+## 2.0.0 (unreleased)
+
+A new, idiomatic API. Assignment, exposure, publish and refresh behaviour and the wire format are unchanged from 1.x,
+except for custom objects in attribute and goal values, and list and map attributes in audience conditions (see
+Breaking changes).
+See [MIGRATING.md](MIGRATING.md) for every 1.x API and its 2.0 equivalent, and [SUPPORT.md](SUPPORT.md) for the 1.x
+support window.
+
+### Breaking changes
+
+- Java 11 or later. `core-api-java6` is not continued in 2.x (it stays on the 1.x line).
+- `ABsmartlyClient.builder()` replaces `ABSmartly`, `ABSmartlyConfig`, `Client`, `ClientConfig` and `DefaultHTTPClientConfig`.
+- `ContextOptions` (immutable builder) replaces `ContextConfig`.
+- `client.context(options)` blocks until ready and throws `ContextLoadException` on failure; `contextAsync`,
+  `newContext` and `context(options, data)` cover the other cases. `ContextState state()` replaces
+  `isReady/isFailed/isClosing/isClosed/isFinalizing/isFinalized`, and `failure()` replaces `readyError()`.
+- Accessors drop `get`: `treatment`, `unit`, `units`, `attribute`, `attributes`, `override`, `customAssignment`,
+  `experiments` (now a `List`), `customFieldKeys` (now a sorted `List`), `customFieldValue`, `customFieldType`,
+  `variableKeys`, `pendingEventCount`, `data`. Collections are unmodifiable snapshots.
+- `ContextEventLogger` is replaced by typed events (`ReadyEvent`, `RefreshEvent`, `ExposureEvent`, `GoalEvent`,
+  `PublishEvent`, `CloseEvent`, `ErrorEvent`) through `onEvent(listener)` on the client or a context, and
+  `events()` as a `java.util.concurrent.Flow.Publisher`. The contract:
+  - Listeners are called synchronously, on the thread that raised the event, as 1.x called `ContextEventLogger` and
+    as javascript-sdk calls its event logger; a slow listener slows that call. READY, REFRESH, ERROR and CLOSE are
+    raised after their future completes, so a listener may wait on it.
+  - Streams are best effort and asynchronous, and never deliver inside the SDK call that raised the event or closed
+    the stream: a subscriber receives only events raised after it subscribes. A context's stream ends with its
+    `CloseEvent`, before `closeAsync()` completes. When the client closes, its stream admits no new event (from any
+    context), delivers what it admitted, then calls `onComplete`.
+  - `close()` and `closeAsync()` never wait for stream delivery (unless the client's executor's `execute()` itself waits
+    for the task); `close()` called from a listener or subscriber starts the close and returns, so it cannot deadlock.
+  - Callbacks must not block waiting for another `close()` caller's future or for a stream's `onComplete`: neither is
+    guaranteed to progress while they wait. A listener or subscriber registered while an event is being delivered may
+    or may not receive that event.
+  - A delivery the client's executor refuses (shut down or saturated) runs on the SDK's own pool, so a subscriber
+    still gets its events and its `onComplete`.
+  - `client.close()` from a listener or subscriber does not wait for its scheduler. It cancels the automatic publishes
+    and refreshes still waiting for their delay; one already due but not yet started may still run after it returns.
+    Called from any other code, including a continuation of the SDK's futures, `close()` waits as usual.
+- Unchecked `ABsmartlyException` hierarchy (`ContextNotReadyException`, `ContextClosedException`,
+  `ContextLoadException`, `UnitAlreadySetException`, `HttpStatusException`, `TransportException`,
+  `RequestTimeoutException`, `DecodingException`). Blocking methods throw the cause, never `CompletionException`.
+- `Transport` replaces `HTTPClient`; the default `JdkHttpTransport` uses `java.net.http`. It retries like the 1.x
+  Apache client (502/503, dropped connections and connect timeouts, up to 5 times with the same back-off; a refused
+  connection is not retried) and follows redirects only within the same origin, so the API key never
+  reaches another host (1.x's Apache client followed cross-host redirects). Differences: when its connection is reset
+  the JDK client also retries a GET once on its own, a connect timeout that exhausts the retries raises
+  `RequestTimeoutException`, and the 1.x keep-alive, connection-pool and security-provider settings are gone.
+  As with the 1.x client, a response that arrived is delivered even when the executor refuses the hand-off, so an
+  accepted publish is never resent; closing the transport releases its `HttpClient` (shut down on JDK 21+); and a
+  header value the JDK rejects (for example an API key with a stray character) is named in the error by its header
+  only, never by its value.
+- The JSON model (`com.absmartly.sdk.json`) and `jsonexpr` packages are internal; the public `ContextData`, `Exposure`
+  and `Goal` value types replace them in the API.
+- Dependencies: Apache HttpClient 5, jsr305 and findbugs-annotations are gone; Jackson is shaded and relocated; SLF4J
+  2.0; JSpecify nullability annotations on every public type.
+- Brand spelling `ABsmartly` in type names and messages ("ABsmartly Context is not yet ready").
+- Attribute and goal-property values that are your own objects publish differently: the shaded Jackson does not see
+  your Jackson annotations (`@JsonProperty`, `@JsonIgnore`...) or `JsonNode` types, so such a value is written from
+  its bean properties, and a field you excluded with `@JsonIgnore` is published. Pass maps, lists and scalars, or
+  convert first (for example `mapper.convertValue(value, Map.class)`). Strings, numbers, booleans, maps, lists,
+  sets, arrays, `BigDecimal`, `UUID` and `Path` publish as before.
+- **This can change assignment for running experiments.** An audience or assignment-rule condition now compares a list
+  or map attribute with a list or object value by content, whatever the attribute's `List` or `Map` class, as
+  javascript-sdk does. In 1.x a list attribute matched only if the value itself was exactly an `ArrayList`, and a map
+  only if it was exactly a `LinkedHashMap` (lists and maps nested inside it already compared by content). So a
+  `List.of(...)`, `Arrays.asList(...)` or `HashMap` attribute now matches an equal list or object in an `eq` condition,
+  and `in` compares it with each candidate the same way. As in 1.x, though, an `in` search over a list or map attribute
+  stops at the first non-boolean candidate that differs from it. The whole audience filter then fails and is logged and
+  treated as a mismatch; in an assignment rule, that rule is skipped and the next one is tried. A `true` candidate
+  matches any list or map attribute whenever the search reaches it, even in a list of only booleans. So a list attribute
+  matches in `in` when, before any differing non-boolean candidate, the search reaches either `true` or a candidate
+  equal to it. Under an enforced audience, a unit that got variant 0 can now be randomized normally, and its exposures
+  change. Numbers inside lists and maps still compare by Java type, as in 1.x: `1L` does not equal `1`.
+
+### Added
+
+- Switchback serving (cluster-defined switchbacks, see [SWITCHBACK.md](SWITCHBACK.md)), as in 1.10.0, and holdouts.
+- `track(goal, Object)` and `setAttributes(Object)` take any object of yours (a POJO, or on Java 16+ a record),
+  serialized by the shaded Jackson (2.13) into exactly the JSON the equivalent `Map` gives. Audiences and assignment
+  rules see the values that JSON holds: a `byte[]` is its Base64 string, a `Date` its epoch milliseconds, and a number
+  the decimal it is written as, at any depth in lists and maps (compared as the `double` that decimal reads as, like the
+  audience's own numbers, so a zero such as `0.00` is `0.0`). A `float` field's written decimal is the JDK's
+  `Float.toString`, which can differ between JDKs (`2.2856919E9` on 11, `2.285692E9` on 21), so for targeting on exact
+  values prefer `double` or `BigDecimal` fields. `attribute()`, `attributes()` and goal properties return such decimals
+  as plain `BigDecimal`. A value that does not map to a JSON object throws `IllegalArgumentException`. The SDK stays
+  compiled for Java 11; CI runs a records test on JDK 17 and 21.
+- `setUnit`, `setUnits`, `setAttribute`, `setAttributes`, `setOverride`, `setOverrides`, `setCustomAssignment` and
+  `setCustomAssignments` return the context, for chaining.
+- Typed variables: `variable(key, default)` typed by the default, `variable(key, Class, default)` mapping JSON objects
+  to your class, and `peekVariable` twins.
+- `clearOverride`, `clearCustomAssignment`, `overrides()`, `customAssignments()`, `track(goal)`.
+- `ContextData.toJson()`/`fromJson()`.
+- `JdkHttpTransport.Builder.requestTimeout(Duration)`.
+- R8/ProGuard consumer rules in the jar (`META-INF/proguard/absmartly-core-api.pro`); R8 applies them
+  automatically. 1.x rules for `com.fasterxml.jackson.**` and `com.absmartly.sdk.json.**` can be removed.
+
+### Includes the 1.10.x fixes
+
+2.0.0 carries every change of 1.10.0, 1.10.1 and 1.10.2 (below), in the 2.0 API:
+
+- Compressed context responses (1.10.2): the default `JdkHttpTransport` sends `Accept-Encoding: gzip` on the context
+  `GET` (`gzip, br` when the optional `org.brotli:dec` artifact is on the classpath) and decodes the response as its
+  `Content-Encoding` says. A body it cannot decode, that fails to decode or that would decode to more than 64 MB is
+  returned as received, with a warning. A `GET` that carries your own `Accept-Encoding`, and every `PUT` (publish), is
+  sent and returned unchanged. A custom `Transport` is not affected. See
+  [Compressed context responses](README.md#compressed-context-responses).
+- A cached assignment is re-checked once per attribute change, not on every read after `setAttribute` (1.10.1).
+  2.0 copies `Map` and `List` attribute values when they are set, so changing those in place never affected 2.0. Any
+  other value you change in place (an array, or your own object) is picked up only by the check after the next
+  `setAttribute`, as in 1.10.1: call `setAttribute` again to apply it. Assignments and exposures for attributes set
+  with `setAttribute` are unchanged.
+- A switchback field of the wrong JSON shape is read as null with a warning instead of failing the context (an
+  unreadable `switchbackClusterValues` allow-list never widens eligibility: a value that is not a list admits no
+  cluster, an entry that is not a string, number or boolean matches no cluster while the valid entries of the same
+  list still match, and `null`, absent and `[]` still admit every cluster, as in javascript-sdk. A number entry is
+  compared as written in the JSON, so `1e0` matches the cluster `1e0`, not `1`, unlike javascript-sdk, which compares
+  `String(number)`; the Collector serves strings), and
+  without a switchback in the context data, reads do not consult the clock (1.10.0). The typed `variable` and
+  `peekVariable` reads follow the same rule.
+- Concurrent first `treatment` or `variableValue` calls for the same experiment record one exposure (1.10.0).
+
+### Changed from 1.x (not breaking)
+
+- Context data with `"experiments": null` or `"holdouts": null` loads as no experiments or holdouts, as javascript-sdk
+  reads it. 1.x failed such a context (`FAILED`, with a `NullPointerException` as its error).
+- `PublishEvent.toJson()` is the exact body the publish sent: it is encoded once, so a goal property that serializes
+  differently on a second read can no longer make the event disagree with the request, or suppress the event.
+
 ## 1.10.2 (2026-12-14)
 
 ### Added
