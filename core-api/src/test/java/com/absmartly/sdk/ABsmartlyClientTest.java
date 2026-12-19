@@ -2308,8 +2308,7 @@ class ABsmartlyClientTest extends TestUtils {
 		closeables.add(client);
 		final Context sibling = client.context(ContextOptions.builder().unit("session_id", "u2")
 				.publishDelay(Duration.ofMillis(20)).build());
-		final java.util.concurrent.atomic.AtomicBoolean closedFromCallback =
-				new java.util.concurrent.atomic.AtomicBoolean();
+		final java.util.concurrent.atomic.AtomicBoolean closedFromCallback = new java.util.concurrent.atomic.AtomicBoolean();
 		client.context(ContextOptions.builder().unit("session_id", "u1").refreshInterval(Duration.ofMillis(50))
 				.eventListener(event -> {
 					if ((event.type() == ContextEvent.Type.REFRESH) && closedFromCallback.compareAndSet(false, true)) {
