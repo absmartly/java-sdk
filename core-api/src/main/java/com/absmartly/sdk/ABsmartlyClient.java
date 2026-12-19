@@ -212,8 +212,8 @@ public final class ABsmartlyClient implements AutoCloseable {
 			// A caller-supplied scheduler remains under caller ownership and must be left running.
 			if (ownsScheduler_) {
 				// From inside a listener or subscriber, which may itself run on the scheduler: do not wait for it, and
-				// do not interrupt the running callback, but drop every delayed task, so no SDK work (a delayed publish
-				// or refresh) starts after close returns.
+				// do not interrupt the running callback, but drop the tasks still waiting for their delay. A task whose
+				// delay has expired, queued but not started, may still run (documented on close()).
 				if (EventDispatcher.inCallback() && (scheduler_ instanceof ScheduledThreadPoolExecutor)) {
 					final ScheduledThreadPoolExecutor owned = (ScheduledThreadPoolExecutor) scheduler_;
 					owned.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
