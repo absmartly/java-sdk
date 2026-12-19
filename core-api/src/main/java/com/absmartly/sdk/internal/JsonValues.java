@@ -35,25 +35,39 @@ public final class JsonValues {
 		if (!containsExactDecimal(value, new IdentityHashMap<Object, Boolean>())) {
 			return value;
 		}
-		return unwrap(value);
+		return convert(value, false);
+	}
+
+	/**
+	 * A value as targeting evaluates it: the same as stored, except that every SDK-internal exact decimal (from a
+	 * caller's object, see Json.toObject), also inside maps and lists, becomes the double its published JSON number
+	 * reads as, as audience literals and javascript-sdk read numbers. A Double from the same JSON number is that same
+	 * double, so the result does not depend on how the JDK formats floating-point numbers. A cyclic value is returned
+	 * as it is.
+	 */
+	public static @Nullable Object targetingValue(final @Nullable Object value) {
+		if (!containsExactDecimal(value, new IdentityHashMap<Object, Boolean>())) {
+			return value;
+		}
+		return convert(value, true);
 	}
 
 	// Only reached when the value holds an ExactDecimal; only the SDK's acyclic copies of a caller's object do.
-	private static @Nullable Object unwrap(final @Nullable Object value) {
+	private static @Nullable Object convert(final @Nullable Object value, final boolean toDouble) {
 		if (value instanceof Json.ExactDecimal) {
-			return new java.math.BigDecimal(value.toString());
+			return toDouble ? (Object) Double.parseDouble(value.toString()) : new java.math.BigDecimal(value.toString());
 		}
 		if (value instanceof Map) {
 			final Map<Object, @Nullable Object> result = new LinkedHashMap<Object, @Nullable Object>();
 			for (final Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
-				result.put(entry.getKey(), unwrap(entry.getValue()));
+				result.put(entry.getKey(), convert(entry.getValue(), toDouble));
 			}
 			return Collections.unmodifiableMap(result);
 		}
 		if (value instanceof List) {
 			final List<@Nullable Object> result = new ArrayList<@Nullable Object>(((List<?>) value).size());
 			for (final Object item : (List<?>) value) {
-				result.add(unwrap(item));
+				result.add(convert(item, toDouble));
 			}
 			return Collections.unmodifiableList(result);
 		}

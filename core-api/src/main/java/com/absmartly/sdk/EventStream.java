@@ -21,24 +21,20 @@ final class EventStream implements Flow.Publisher<ContextEvent> {
 	private static final Logger log = LoggerFactory.getLogger(EventStream.class);
 
 	EventStream(final Executor executor) {
-		final java.util.concurrent.atomic.AtomicBoolean closing = new java.util.concurrent.atomic.AtomicBoolean();
-		publisher_ = new SubmissionPublisher<ContextEvent>(offStack(refusalAfterClose(executor, closing)),
-				Flow.defaultBufferSize());
-		closing_ = closing;
+		this(new SubmissionPublisher<ContextEvent>(offStack(refusalToSdkPool(executor)), Flow.defaultBufferSize()));
 	}
 
-	// Once the stream is closing, a task the executor refuses (shut down, or saturated) runs on the SDK's own pool:
-	// otherwise SubmissionPublisher.close() stops at the first refused subscriber and the others never get onComplete.
-	// Before that, a refusal reaches submit, which drops the subscriber (logged).
-	private static Executor refusalAfterClose(final Executor executor,
-			final java.util.concurrent.atomic.AtomicBoolean closing) {
+	// A task the executor refuses (shut down, or saturated) runs on the SDK's own pool instead. SubmissionPublisher
+	// would otherwise mark the refused subscriber failed without ever calling its onError, and stop the offer before
+	// the remaining subscribers, so a subscriber could be left without its events or a terminal signal. Each
+	// subscriber still has one delivery task at a time, so its events stay in order.
+	private static Executor refusalToSdkPool(final Executor executor) {
 		return task -> {
 			try {
 				executor.execute(task);
 			} catch (final java.util.concurrent.RejectedExecutionException e) {
-				if (!closing.get()) {
-					throw e;
-				}
+				log.warn("ABsmartly event stream delivery was refused by the executor and runs on the SDK pool: {}",
+						e.toString());
 				AsyncExecutor.get().execute(task);
 			}
 		};
@@ -67,7 +63,6 @@ final class EventStream implements Flow.Publisher<ContextEvent> {
 	// For tests: a publisher that closes between the isClosed check and the offer.
 	EventStream(final SubmissionPublisher<ContextEvent> publisher) {
 		publisher_ = publisher;
-		closing_ = new java.util.concurrent.atomic.AtomicBoolean();
 	}
 
 	@Override
@@ -165,12 +160,10 @@ final class EventStream implements Flow.Publisher<ContextEvent> {
 			});
 		} catch (final IllegalStateException closed) {
 			return;
-		} catch (final RuntimeException rejected) {
-			// The executor refused to deliver (RejectedExecutionException, shut down or saturated). SubmissionPublisher
-			// then drops that subscriber, which receives no further events; the context's own state and the caller are
-			// never affected.
-			log.warn("ABsmartly event stream could not deliver {} and stops delivering to its subscriber: {}",
-					event.type(), rejected.toString());
+		} catch (final RuntimeException failed) {
+			// Not a refusal (those run on the SDK pool): the SDK pool itself failed. Never reaches treatment() or
+			// track(); the context's own state is not affected.
+			log.warn("ABsmartly event stream could not deliver {}: {}", event.type(), failed.toString());
 			return;
 		}
 		if (lost < 0) {
@@ -183,12 +176,10 @@ final class EventStream implements Flow.Publisher<ContextEvent> {
 	}
 
 	void close() {
-		closing_.set(true);
 		publisher_.close();
 	}
 
 	private final SubmissionPublisher<ContextEvent> publisher_;
-	private final java.util.concurrent.atomic.AtomicBoolean closing_;
 	// Orders offers and the close, so an event offered by another thread cannot follow the last one; delivery itself
 	// runs off the offering thread, so nothing waits on a subscriber while holding it.
 	private final Object admission_ = new Object();

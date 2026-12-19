@@ -362,7 +362,9 @@ below that):
 `close()` and `closeAsync()` never wait for stream delivery, as long as the client's executor does not itself wait
 for the tasks it is given (an executor whose `execute()` blocks until the task has run elsewhere makes the caller wait
 for it). Called from inside a listener or a subscriber, `close()` starts the close and returns at once (use
-`closeAsync()` there to learn the outcome), so closing from a callback cannot deadlock on that close.
+`closeAsync()` there to learn the outcome), so closing from a callback cannot deadlock on that close. These no-wait
+promises cover event listeners (`onEvent`) and stream subscribers only: called from any other code, including a
+continuation of one of the SDK's futures, `close()` waits as usual.
 
 Rules for callbacks (listeners, subscribers, and continuations of the SDK's futures):
 
@@ -372,10 +374,11 @@ Rules for callbacks (listeners, subscribers, and continuations of the SDK's futu
 - **A receiver registered while an event is being delivered may or may not receive that event.** A listener added
   with `onEvent`, or a subscriber added with `events().subscribe`, from inside a callback is guaranteed only the events
   raised after the callback returns.
-- **`client.close()` from a callback cancels only the scheduler's delayed tasks.** It does not wait for the client's own
-  scheduler, which may be running the callback. Automatic publishes and refreshes still waiting for their delay are
-  dropped. One whose delay has already expired, queued but not yet started, may still run after `close()` returns. To
-  publish nothing more, close the contexts first.
+- **`client.close()` from a listener or subscriber cancels only the scheduler's delayed tasks.** It does not wait for
+  the client's own scheduler, which may be running the callback. From a future's continuation it waits for the
+  scheduler as from any other code, so do not call it from a continuation that runs on the scheduler. Automatic
+  publishes and refreshes still waiting for their delay are dropped. One whose delay has already expired, queued but
+  not yet started, may still run after `close()` returns. To publish nothing more, close the contexts first.
 
 ### Errors
 

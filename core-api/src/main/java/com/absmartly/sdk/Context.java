@@ -629,8 +629,9 @@ public final class Context implements AutoCloseable {
 	public Context setAttribute(final String name, @Nullable final Object value) {
 		checkNotClosed();
 
-		Concurrency.addRW(contextLock_, attributes_, new AttributePayload(name,
-				com.absmartly.sdk.internal.JsonValues.snapshotValue(value), clock_.millis()));
+		final Object snapshot = com.absmartly.sdk.internal.JsonValues.snapshotValue(value);
+		Concurrency.addRW(contextLock_, attributes_, new AttributePayload(name, snapshot,
+				com.absmartly.sdk.internal.JsonValues.targetingValue(snapshot), clock_.millis()));
 		attrsSeq_.incrementAndGet();
 		return this;
 	}
@@ -1478,7 +1479,7 @@ public final class Context implements AutoCloseable {
 					@Override
 					public Object read(final SwitchbackAttributePath path) {
 						final AttributePayload attribute = latestAttribute(path.rootKey(), now);
-						return (attribute != null) ? path.resolveAttribute(attribute.value) : null;
+						return (attribute != null) ? path.resolveAttribute(attribute.targetValue) : null;
 					}
 				});
 	}
@@ -2834,7 +2835,7 @@ public final class Context implements AutoCloseable {
 		putIfNotEmpty(attrs, "application", applicationName_);
 		putIfNotEmpty(attrs, "environment", environmentName_);
 		for (final AttributePayload attr : attributes_) {
-			attrs.put(attr.name, attr.value);
+			attrs.put(attr.name, attr.targetValue);
 		}
 		return attrs;
 	}

@@ -1262,7 +1262,7 @@ class ABsmartlyClientTest extends TestUtils {
 	}
 
 	@Test
-	void rejectedStreamDeliveryDoesNotFailALoadedContext() throws Exception {
+	void aRefusedStreamDeliveryRunsOnTheSdkPool() throws Exception {
 		// Rejects only the event stream's delivery tasks (SubmissionPublisher's consumer tasks), as a saturated
 		// executor does: the SDK's own stages still run.
 		final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
@@ -1293,6 +1293,7 @@ class ABsmartlyClientTest extends TestUtils {
 					.build();
 			closeables.add(client);
 			final CountDownLatch subscribed = new CountDownLatch(1);
+			final List<ContextEvent.Type> received = Collections.synchronizedList(new ArrayList<>());
 			client.events().subscribe(new Flow.Subscriber<ContextEvent>() {
 				@Override
 				public void onSubscribe(final Flow.Subscription subscription) {
@@ -1301,7 +1302,9 @@ class ABsmartlyClientTest extends TestUtils {
 				}
 
 				@Override
-				public void onNext(final ContextEvent item) {}
+				public void onNext(final ContextEvent item) {
+					received.add(item.type());
+				}
 
 				@Override
 				public void onError(final Throwable throwable) {}
@@ -1318,16 +1321,11 @@ class ABsmartlyClientTest extends TestUtils {
 			assertEquals(ContextState.READY, context.state());
 			assertNull(context.failure());
 			assertEquals(1, context.treatment("exp_test_ab"), "a rejected delivery never reaches the caller");
-			// SubmissionPublisher drops a subscriber whose delivery was rejected: it sees nothing more.
-			final java.lang.reflect.Field field = EventDispatcher.class.getDeclaredField("stream_");
-			field.setAccessible(true);
-			final java.lang.reflect.Field events = ABsmartlyClient.class.getDeclaredField("events_");
-			events.setAccessible(true);
-			final EventStream stream = (EventStream) field.get(events.get(client));
-			final java.lang.reflect.Field publisher = EventStream.class.getDeclaredField("publisher_");
-			publisher.setAccessible(true);
-			assertEquals(0,
-					((java.util.concurrent.SubmissionPublisher<?>) publisher.get(stream)).getNumberOfSubscribers());
+			// A refused delivery runs on the SDK pool instead: the subscriber stays subscribed and gets the events
+			// (READY is raised after the ready future completes, so it may follow the exposure).
+			awaitStreamed(received, 2);
+			assertEquals(new java.util.HashSet<>(List.of(ContextEvent.Type.READY, ContextEvent.Type.EXPOSURE)),
+					new java.util.HashSet<>(received));
 		} finally {
 			pool.shutdownNow();
 		}
@@ -2118,6 +2116,47 @@ class ABsmartlyClientTest extends TestUtils {
 		private final CountDownLatch release_;
 	}
 
+	// Two idle subscribers; during closeAsync() the executor refuses one handoff, then accepts again. The refused
+	// delivery runs on the SDK pool: each subscriber still gets CLOSE and onComplete.
+	@Test
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+	void aRefusedFinalOfferStillEndsEverySubscriber() throws Exception {
+		final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
+		final AtomicInteger refusals = new AtomicInteger();
+		final java.util.concurrent.atomic.AtomicBoolean refuseOnce = new java.util.concurrent.atomic.AtomicBoolean();
+		try {
+			final java.util.concurrent.Executor refusing = command -> {
+				if (refuseOnce.compareAndSet(true, false)) {
+					refusals.incrementAndGet();
+					throw new java.util.concurrent.RejectedExecutionException("saturated");
+				}
+				pool.execute(command);
+			};
+			final ABsmartlyClient client = ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k")
+					.application("a").environment("e").transport(FakeTransport.ok(CONTEXT_JSON)).executor(refusing)
+					.build();
+			closeables.add(client);
+			final Context context = client.context(SESSION);
+			final Recorder first = new Recorder(true);
+			final Recorder second = new Recorder(true);
+			context.events().subscribe(first);
+			context.events().subscribe(second);
+			context.track("goal");
+			awaitStreamed(first.types, 1);
+			awaitStreamed(second.types, 1);
+			Thread.sleep(100);
+			refuseOnce.set(true);
+			context.closeAsync().get(5, TimeUnit.SECONDS);
+			assertEquals(1, refusals.get(), "one handoff was refused");
+			awaitCompleted(first);
+			awaitCompleted(second);
+			assertEquals(ContextEvent.Type.CLOSE, first.types.get(first.types.size() - 1));
+			assertEquals(ContextEvent.Type.CLOSE, second.types.get(second.types.size() - 1));
+		} finally {
+			pool.shutdownNow();
+		}
+	}
+
 	// While the last event is offered and the stream closed, another thread's submit waits, then finds the stream
 	// closed: nothing is offered after the last event.
 	@Test
@@ -2360,6 +2399,39 @@ class ABsmartlyClientTest extends TestUtils {
 		final Context context = client(FakeTransport.ok(json)).context(SESSION);
 		context.setAttributes(new Zero());
 		assertEquals(1, context.treatment("exp_zero"));
+	}
+
+	public static final class Scores {
+		public List<Float> scores = List.of(2.2693768E21f, 0.1f);
+		public Map<String, Float> byName = Map.of("a", 2.2693768E21f);
+		public List<List<Float>> nested = List.of(List.of(2.2693768E21f));
+		public List<java.math.BigDecimal> exact = List.of(new java.math.BigDecimal("1.10"));
+	}
+
+	// Numbers inside lists and maps of an object target as the doubles their published JSON numbers read as, like
+	// the audience literals: the same on every JDK (CI runs this on 11, 21 and 25), while the publish keeps the text.
+	@Test
+	void nestedFloatPropertiesTargetOnThePublishedDecimals() {
+		final String list = strictAudience(1, "exp_list",
+				"{\\\"eq\\\":[{\\\"var\\\":\\\"scores\\\"},{\\\"value\\\":[2.2693768E21,0.1]}]}");
+		final String map = strictAudience(2, "exp_map",
+				"{\\\"eq\\\":[{\\\"var\\\":\\\"byName\\\"},{\\\"value\\\":{\\\"a\\\":2.2693768E21}}]}");
+		final String nested = strictAudience(3, "exp_nested",
+				"{\\\"eq\\\":[{\\\"var\\\":\\\"nested\\\"},{\\\"value\\\":[[2.2693768E21]]}]}");
+		final String exact = strictAudience(4, "exp_exact",
+				"{\\\"eq\\\":[{\\\"var\\\":\\\"exact\\\"},{\\\"value\\\":[1.1]}]}");
+		final String json = "{\"experiments\":[" + String.join(",", list, map, nested, exact) + "]}";
+		final FakeTransport withObject = FakeTransport.ok(json);
+		try (Context context = client(withObject).context(SESSION)) {
+			context.setAttributes(new Scores());
+			assertEquals(1, context.treatment("exp_list"));
+			assertEquals(1, context.treatment("exp_map"));
+			assertEquals(1, context.treatment("exp_nested"));
+			assertEquals(1, context.treatment("exp_exact"));
+		}
+		final String body = putBody(withObject);
+		assertTrue(body.contains("{\"name\":\"scores\",\"value\":[2.2693768E21,0.1],"), body);
+		assertTrue(body.contains("{\"name\":\"exact\",\"value\":[1.10],"), body);
 	}
 
 	public static final class Price {

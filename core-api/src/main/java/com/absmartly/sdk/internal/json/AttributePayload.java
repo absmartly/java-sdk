@@ -2,6 +2,7 @@ package com.absmartly.sdk.internal.json;
 
 import java.util.Objects;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
@@ -11,12 +12,21 @@ public class AttributePayload {
 	public String name;
 	public Object value;
 	public long setAt;
+	// The value audiences, assignment rules and switchbacks evaluate: the value itself, except that a number from a
+	// caller's object is the double its published JSON number reads as (see JsonValues.targetingValue). Not published.
+	@JsonIgnore
+	public transient Object targetValue;
 
 	public AttributePayload() {}
 
 	public AttributePayload(String name, Object value, long setAt) {
+		this(name, value, value, setAt);
+	}
+
+	public AttributePayload(String name, Object value, Object targetValue, long setAt) {
 		this.name = name;
 		this.value = value;
+		this.targetValue = targetValue;
 		this.setAt = setAt;
 	}
 

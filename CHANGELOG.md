@@ -34,8 +34,11 @@ support window.
   - Callbacks must not block waiting for another `close()` caller's future or for a stream's `onComplete`: neither is
     guaranteed to progress while they wait. A listener or subscriber registered while an event is being delivered may
     or may not receive that event.
-  - `client.close()` from a callback does not wait for its scheduler. It cancels the automatic publishes and refreshes
-    still waiting for their delay; one already due but not yet started may still run after it returns.
+  - A delivery the client's executor refuses (shut down or saturated) runs on the SDK's own pool, so a subscriber
+    still gets its events and its `onComplete`.
+  - `client.close()` from a listener or subscriber does not wait for its scheduler. It cancels the automatic publishes
+    and refreshes still waiting for their delay; one already due but not yet started may still run after it returns.
+    Called from any other code, including a continuation of the SDK's futures, `close()` waits as usual.
 - Unchecked `ABsmartlyException` hierarchy (`ContextNotReadyException`, `ContextClosedException`,
   `ContextLoadException`, `UnitAlreadySetException`, `HttpStatusException`, `TransportException`,
   `RequestTimeoutException`, `DecodingException`). Blocking methods throw the cause, never `CompletionException`.
@@ -78,7 +81,8 @@ support window.
 - `track(goal, Object)` and `setAttributes(Object)` take any object of yours (a POJO, or on Java 16+ a record),
   serialized by the shaded Jackson (2.13) into exactly the JSON the equivalent `Map` gives. Audiences and assignment
   rules see the values that JSON holds: a `byte[]` is its Base64 string, a `Date` its epoch milliseconds, and a number
-  the decimal it is written as. A `float` field's written decimal is the JDK's `Float.toString`, which can differ
+  the decimal it is written as, at any depth in lists and maps (compared as the `double` that decimal reads as, like
+  the audience's own numbers). A `float` field's written decimal is the JDK's `Float.toString`, which can differ
   between JDKs (`2.2856919E9` on 11, `2.285692E9` on 21), so for targeting on exact values prefer `double` or
   `BigDecimal` fields. `attribute()`, `attributes()` and goal properties return such decimals as plain `BigDecimal`. A
   value that does not map to a JSON object throws `IllegalArgumentException`. The SDK stays compiled for Java 11; CI
