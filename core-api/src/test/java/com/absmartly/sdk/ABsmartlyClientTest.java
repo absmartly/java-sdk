@@ -2116,45 +2116,64 @@ class ABsmartlyClientTest extends TestUtils {
 		private final CountDownLatch release_;
 	}
 
-	// Two idle subscribers; during closeAsync() the executor refuses one handoff, then accepts again. The refused
-	// delivery runs on the SDK pool: each subscriber still gets CLOSE and onComplete.
+	// Two idle subscribers; the executor refuses the handoff of the final CLOSE offer once, then accepts again. The
+	// refused delivery runs on the SDK pool: each subscriber still gets CLOSE and onComplete.
 	@Test
 	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 	void aRefusedFinalOfferStillEndsEverySubscriber() throws Exception {
 		final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
 		final AtomicInteger refusals = new AtomicInteger();
 		final java.util.concurrent.atomic.AtomicBoolean refuseOnce = new java.util.concurrent.atomic.AtomicBoolean();
-		try {
-			final java.util.concurrent.Executor refusing = command -> {
-				if (refuseOnce.compareAndSet(true, false)) {
-					refusals.incrementAndGet();
-					throw new java.util.concurrent.RejectedExecutionException("saturated");
+		final java.util.concurrent.Phaser idle = new java.util.concurrent.Phaser(1);
+		final java.util.concurrent.Executor refusing = command -> {
+			if (offeringClose() && refuseOnce.compareAndSet(true, false)) {
+				refusals.incrementAndGet();
+				throw new java.util.concurrent.RejectedExecutionException("saturated");
+			}
+			// Tracks every task, so the refusal is armed only once the READY deliveries have finished.
+			idle.register();
+			pool.execute(() -> {
+				try {
+					command.run();
+				} finally {
+					idle.arriveAndDeregister();
 				}
-				pool.execute(command);
-			};
+			});
+		};
+		try {
 			final ABsmartlyClient client = ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k")
 					.application("a").environment("e").transport(FakeTransport.ok(CONTEXT_JSON)).executor(refusing)
 					.build();
 			closeables.add(client);
-			final Context context = client.context(SESSION);
-			final Recorder first = new Recorder(true);
-			final Recorder second = new Recorder(true);
+			final Context context = client.newContext(SESSION);
+			final Recorder first = new Recorder();
+			final Recorder second = new Recorder();
 			context.events().subscribe(first);
 			context.events().subscribe(second);
-			context.track("goal");
+			context.ready();
 			awaitStreamed(first.types, 1);
 			awaitStreamed(second.types, 1);
-			Thread.sleep(100);
+			idle.awaitAdvanceInterruptibly(idle.arrive(), 5, TimeUnit.SECONDS);
 			refuseOnce.set(true);
 			context.closeAsync().get(5, TimeUnit.SECONDS);
-			assertEquals(1, refusals.get(), "one handoff was refused");
+			assertEquals(1, refusals.get(), "the CLOSE offer's handoff was refused");
 			awaitCompleted(first);
 			awaitCompleted(second);
-			assertEquals(ContextEvent.Type.CLOSE, first.types.get(first.types.size() - 1));
-			assertEquals(ContextEvent.Type.CLOSE, second.types.get(second.types.size() - 1));
+			assertEquals(List.of(ContextEvent.Type.READY, ContextEvent.Type.CLOSE), first.types);
+			assertEquals(List.of(ContextEvent.Type.READY, ContextEvent.Type.CLOSE), second.types);
 		} finally {
 			pool.shutdownNow();
 		}
+	}
+
+	private static boolean offeringClose() {
+		for (final StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+			if (frame.getClassName().equals(EventStream.class.getName())
+					&& frame.getMethodName().equals("submitAndClose")) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	// While the last event is offered and the stream closed, another thread's submit waits, then finds the stream
@@ -2391,7 +2410,7 @@ class ABsmartlyClientTest extends TestUtils {
 	}
 
 	// A zero decimal from an object compares as "0" in a string condition, as the equivalent map's zero does. (Jackson
-	// writes a negative zero as 0E-10; readExact also returns any zero as a plain BigDecimal, as a guard.)
+	// writes a negative zero as 0E-10; targeting reads any zero as 0.0.)
 	@Test
 	void aZeroDecimalPropertyComparesAsZero() {
 		final String json = "{\"experiments\":[" + strictAudience(1, "exp_zero", "{\\\"eq\\\":[{\\\"var\\\":"
@@ -2406,6 +2425,8 @@ class ABsmartlyClientTest extends TestUtils {
 		public Map<String, Float> byName = Map.of("a", 2.2693768E21f);
 		public List<List<Float>> nested = List.of(List.of(2.2693768E21f));
 		public List<java.math.BigDecimal> exact = List.of(new java.math.BigDecimal("1.10"));
+		public List<java.math.BigDecimal> zeros = List.of(new java.math.BigDecimal("0.00"),
+				new java.math.BigDecimal("-0E-10"));
 	}
 
 	// Numbers inside lists and maps of an object target as the doubles their published JSON numbers read as, like
@@ -2420,7 +2441,9 @@ class ABsmartlyClientTest extends TestUtils {
 				"{\\\"eq\\\":[{\\\"var\\\":\\\"nested\\\"},{\\\"value\\\":[[2.2693768E21]]}]}");
 		final String exact = strictAudience(4, "exp_exact",
 				"{\\\"eq\\\":[{\\\"var\\\":\\\"exact\\\"},{\\\"value\\\":[1.1]}]}");
-		final String json = "{\"experiments\":[" + String.join(",", list, map, nested, exact) + "]}";
+		final String zeros = strictAudience(5, "exp_zeros",
+				"{\\\"eq\\\":[{\\\"var\\\":\\\"zeros\\\"},{\\\"value\\\":[0.0,0.0]}]}");
+		final String json = "{\"experiments\":[" + String.join(",", list, map, nested, exact, zeros) + "]}";
 		final FakeTransport withObject = FakeTransport.ok(json);
 		try (Context context = client(withObject).context(SESSION)) {
 			context.setAttributes(new Scores());
@@ -2428,10 +2451,12 @@ class ABsmartlyClientTest extends TestUtils {
 			assertEquals(1, context.treatment("exp_map"));
 			assertEquals(1, context.treatment("exp_nested"));
 			assertEquals(1, context.treatment("exp_exact"));
+			assertEquals(1, context.treatment("exp_zeros"));
 		}
 		final String body = putBody(withObject);
 		assertTrue(body.contains("{\"name\":\"scores\",\"value\":[2.2693768E21,0.1],"), body);
 		assertTrue(body.contains("{\"name\":\"exact\",\"value\":[1.10],"), body);
+		assertTrue(body.contains("{\"name\":\"zeros\",\"value\":[0.00,0E-10],"), body);
 	}
 
 	public static final class Price {

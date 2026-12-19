@@ -152,9 +152,7 @@ public final class Json {
 			}
 			// The exact decimal, written back as the same text: targeting compares the number the JSON says, on every
 			// JDK. (A float field's text, 2.2693768E21, is not a Double's on JDK 11 and would widen to another double.)
-			// A zero is a plain BigDecimal: its sign and exponent text (-0E-10) need no preserving.
-			final java.math.BigDecimal decimal = parser.getDecimalValue();
-			return (decimal.signum() == 0) ? decimal : new ExactDecimal(text);
+			return new ExactDecimal(text);
 		}
 		case VALUE_TRUE:
 			return Boolean.TRUE;

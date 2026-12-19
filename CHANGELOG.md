@@ -81,9 +81,9 @@ support window.
 - `track(goal, Object)` and `setAttributes(Object)` take any object of yours (a POJO, or on Java 16+ a record),
   serialized by the shaded Jackson (2.13) into exactly the JSON the equivalent `Map` gives. Audiences and assignment
   rules see the values that JSON holds: a `byte[]` is its Base64 string, a `Date` its epoch milliseconds, and a number
-  the decimal it is written as, at any depth in lists and maps (compared as the `double` that decimal reads as, like
-  the audience's own numbers). A `float` field's written decimal is the JDK's `Float.toString`, which can differ
-  between JDKs (`2.2856919E9` on 11, `2.285692E9` on 21), so for targeting on exact values prefer `double` or
+  the decimal it is written as, at any depth in lists and maps (compared as the `double` that decimal reads as, like the
+  audience's own numbers, so any zero is `0.0`). A `float` field's written decimal is the JDK's `Float.toString`, which
+  can differ between JDKs (`2.2856919E9` on 11, `2.285692E9` on 21), so for targeting on exact values prefer `double` or
   `BigDecimal` fields. `attribute()`, `attributes()` and goal properties return such decimals as plain `BigDecimal`. A
   value that does not map to a JSON object throws `IllegalArgumentException`. The SDK stays compiled for Java 11; CI
   runs a records test on JDK 17 and 21.

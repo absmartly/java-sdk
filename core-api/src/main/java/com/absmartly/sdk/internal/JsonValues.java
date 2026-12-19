@@ -41,9 +41,9 @@ public final class JsonValues {
 	/**
 	 * A value as targeting evaluates it: the same as stored, except that every SDK-internal exact decimal (from a
 	 * caller's object, see Json.toObject), also inside maps and lists, becomes the double its published JSON number
-	 * reads as, as audience literals and javascript-sdk read numbers. A Double from the same JSON number is that same
-	 * double, so the result does not depend on how the JDK formats floating-point numbers. A cyclic value is returned
-	 * as it is.
+	 * reads as, as audience literals and javascript-sdk read numbers (a zero as 0.0, whatever its sign). A Double from
+	 * the same JSON number is that same double, so the result does not depend on how the JDK formats floating-point
+	 * numbers. A cyclic value is returned as it is.
 	 */
 	public static @Nullable Object targetingValue(final @Nullable Object value) {
 		if (!containsExactDecimal(value, new IdentityHashMap<Object, Boolean>())) {
@@ -55,7 +55,11 @@ public final class JsonValues {
 	// Only reached when the value holds an ExactDecimal; only the SDK's acyclic copies of a caller's object do.
 	private static @Nullable Object convert(final @Nullable Object value, final boolean toDouble) {
 		if (value instanceof Json.ExactDecimal) {
-			return toDouble ? (Object) Double.parseDouble(value.toString()) : new java.math.BigDecimal(value.toString());
+			if (!toDouble) {
+				return new java.math.BigDecimal(value.toString());
+			}
+			// Adding 0.0 turns -0.0 into 0.0: a zero targets as the JSON reader's 0, whatever its sign or exponent.
+			return Double.parseDouble(value.toString()) + 0.0;
 		}
 		if (value instanceof Map) {
 			final Map<Object, @Nullable Object> result = new LinkedHashMap<Object, @Nullable Object>();

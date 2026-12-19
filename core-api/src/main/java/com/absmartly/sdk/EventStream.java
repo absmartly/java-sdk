@@ -27,14 +27,17 @@ final class EventStream implements Flow.Publisher<ContextEvent> {
 	// A task the executor refuses (shut down, or saturated) runs on the SDK's own pool instead. SubmissionPublisher
 	// would otherwise mark the refused subscriber failed without ever calling its onError, and stop the offer before
 	// the remaining subscribers, so a subscriber could be left without its events or a terminal signal. Each
-	// subscriber still has one delivery task at a time, so its events stay in order.
+	// subscriber still has one delivery task at a time, so its events stay in order. Logged once per stream.
 	private static Executor refusalToSdkPool(final Executor executor) {
+		final java.util.concurrent.atomic.AtomicBoolean logged = new java.util.concurrent.atomic.AtomicBoolean();
 		return task -> {
 			try {
 				executor.execute(task);
 			} catch (final java.util.concurrent.RejectedExecutionException e) {
-				log.warn("ABsmartly event stream delivery was refused by the executor and runs on the SDK pool: {}",
-						e.toString());
+				if (logged.compareAndSet(false, true)) {
+					log.warn("ABsmartly event stream delivery refused by the executor runs on the SDK pool: {}",
+							e.toString());
+				}
 				AsyncExecutor.get().execute(task);
 			}
 		};
@@ -161,8 +164,9 @@ final class EventStream implements Flow.Publisher<ContextEvent> {
 		} catch (final IllegalStateException closed) {
 			return;
 		} catch (final RuntimeException failed) {
-			// Not a refusal (those run on the SDK pool): the SDK pool itself failed. Never reaches treatment() or
-			// track(); the context's own state is not affected.
+			// Not a refusal (those run on the SDK pool): the executor threw something else, or the SDK pool failed.
+			// SubmissionPublisher then drops the subscriber it was handing to and skips the rest of this offer. Never
+			// reaches treatment() or track(); the context's own state is not affected.
 			log.warn("ABsmartly event stream could not deliver {}: {}", event.type(), failed.toString());
 			return;
 		}

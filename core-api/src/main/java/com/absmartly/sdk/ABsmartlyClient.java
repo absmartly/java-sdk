@@ -296,11 +296,12 @@ public final class ABsmartlyClient implements AutoCloseable {
 		/**
 		 * The executor for the SDK's asynchronous work: decoding responses and delivering the client's and its
 		 * contexts' {@code events()} streams. Request bodies are encoded on the calling thread. The default transport
-		 * keeps its own execution path ({@code JdkHttpTransport.builder().executor(...)} configures it), so a
-		 * caller blocking on this executor, such as closing a context inside one of its stages, cannot starve the
-		 * transport. Defaults to a pool of daemon threads. A task it would run inline, before {@code execute} returns,
-		 * is moved to the SDK's own pool, so stream delivery never runs inside an SDK call; an executor that hands the
-		 * task to another thread and then waits for it does make that call wait.
+		 * keeps its own execution path ({@code JdkHttpTransport.builder().executor(...)} configures it), so a caller
+		 * blocking on this executor, such as closing a context inside one of its stages, cannot starve the transport.
+		 * Defaults to a pool of daemon threads. A task it would run inline, before {@code execute} returns, is moved to
+		 * the SDK's own pool, so stream delivery never runs inside an SDK call; an executor that hands the task to
+		 * another thread and then waits for it does make that call wait. A stream delivery it refuses (shut down or
+		 * saturated) runs on the SDK's own pool, so subscribers still receive their events and onComplete.
 		 */
 		public Builder executor(final Executor executor) {
 			executor_ = executor;

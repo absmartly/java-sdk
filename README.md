@@ -347,8 +347,8 @@ of a failed load or refresh reach listeners after the matching future (`readyAsy
 `closeAsync()`) completes and its continuations have run, so a listener may wait on that future.
 
 **Streams** (`client.events()`, `context.events()`) are a best-effort, asynchronous
-`java.util.concurrent.Flow.Publisher<ContextEvent>`, delivered on the client's executor (Android API 30+; use `onEvent`
-below that):
+`java.util.concurrent.Flow.Publisher<ContextEvent>`, delivered on the client's executor, or on the SDK's own pool when
+that executor refuses a delivery (Android API 30+; use `onEvent` below that):
 
 - a subscriber receives only the events raised after it subscribes;
 - a subscriber more than `Flow.defaultBufferSize()` events behind loses the newest ones (logged);
