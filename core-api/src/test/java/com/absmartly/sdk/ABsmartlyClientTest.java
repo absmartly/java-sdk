@@ -2140,19 +2140,26 @@ class ABsmartlyClientTest extends TestUtils {
 				}
 			});
 		};
+		// The load completes only once both receivers are subscribed, so both get READY.
+		final CompletableFuture<Transport.Response> get = new CompletableFuture<>();
+		final FakeTransport transport = new FakeTransport(request -> "GET".equals(request.method())
+				? get
+				: CompletableFuture.completedFuture(new Transport.Response(200, "OK", new byte[0])));
 		try {
 			final ABsmartlyClient client = ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k")
-					.application("a").environment("e").transport(FakeTransport.ok(CONTEXT_JSON)).executor(refusing)
-					.build();
+					.application("a").environment("e").transport(transport).executor(refusing).build();
 			closeables.add(client);
 			final Context context = client.newContext(SESSION);
 			final Recorder first = new Recorder();
 			final Recorder second = new Recorder();
 			context.events().subscribe(first);
 			context.events().subscribe(second);
+			get.complete(new Transport.Response(200, "OK", CONTEXT_JSON.getBytes(StandardCharsets.UTF_8)));
 			context.ready();
 			awaitStreamed(first.types, 1);
 			awaitStreamed(second.types, 1);
+			assertEquals(List.of(ContextEvent.Type.READY), first.types);
+			assertEquals(List.of(ContextEvent.Type.READY), second.types);
 			idle.awaitAdvanceInterruptibly(idle.arrive(), 5, TimeUnit.SECONDS);
 			refuseOnce.set(true);
 			context.closeAsync().get(5, TimeUnit.SECONDS);
