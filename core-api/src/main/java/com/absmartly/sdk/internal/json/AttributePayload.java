@@ -12,8 +12,8 @@ public class AttributePayload {
 	public String name;
 	public Object value;
 	public long setAt;
-	// The value audiences, assignment rules and switchbacks evaluate: the value itself, except that a number from a
-	// caller's object is the double its published JSON number reads as (see JsonValues.targetingValue). Not published.
+	// The value audiences and assignment rules evaluate: the published JSON of value, read back as audiences read
+	// their own JSON (see JsonValues.targetingValue). Switchback keys read value itself. Not published.
 	@JsonIgnore
 	public transient Object targetValue;
 

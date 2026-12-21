@@ -272,6 +272,28 @@ class ContextSwitchbackClusterTest {
 		assertEquals(0, missing.pendingEventCount());
 	}
 
+	public static final class Info {
+		public Map<String, Object> info = TestUtils.mapOf("cluster", new BigDecimal("1E+400"));
+	}
+
+	// Owner decision 2026-12-21: the cluster key is read from the published value, never from the audience copy. The
+	// wire value 1E+400 is a JSON number, not a key, so both overloads serve an ineligible control and expose nothing.
+	// (The audience copy reads it as an infinite double, which JSON would write as the string "Infinity".)
+	@Test
+	void aNumberBeyondTheDoubleRangeIsNoClusterKeyFromEitherOverload() {
+		for (final boolean asObject : new boolean[]{false, true}) {
+			final Context context = createContext(dataOf(attributeSwitchback("info/cluster")));
+			if (asObject) {
+				context.setAttributes(new Info());
+			} else {
+				context.setAttributes(TestUtils.mapOf("info", TestUtils.mapOf("cluster", new BigDecimal("1E+400"))));
+			}
+			clock.now = ANCHOR + 10;
+			assertEquals(0, context.treatment("exp_sb"), "object: " + asObject);
+			assertEquals(0, context.pendingEventCount(), "object: " + asObject);
+		}
+	}
+
 	// A value with no JSON encoding has no cluster key.
 	@Test
 	void unencodableAttributeValuesAreIneligible() {

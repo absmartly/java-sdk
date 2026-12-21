@@ -35,43 +35,72 @@ public final class JsonValues {
 		if (!containsExactDecimal(value, new IdentityHashMap<Object, Boolean>())) {
 			return value;
 		}
-		return convert(value, false);
+		return unwrap(value);
 	}
 
 	/**
-	 * A value as targeting evaluates it: the same as stored, except that every SDK-internal exact decimal (from a
-	 * caller's object, see Json.toObject), also inside maps and lists, becomes the double its published JSON number
-	 * reads as, as audience literals and javascript-sdk read numbers (a zero as 0.0, whatever its sign). A Double from
-	 * the same JSON number is that same double, so the result does not depend on how the JDK formats floating-point
-	 * numbers. A cyclic value is returned as it is.
+	 * A value as audiences and assignment rules evaluate it: its published JSON, read back as the audience's own JSON
+	 * is read (maps, lists, strings, booleans, Integer, Long or BigInteger, and Double for any number written with a
+	 * decimal point or exponent), at any depth. So a Map attribute and a caller's object that publish the same JSON
+	 * target alike, on every JDK, and a number compares as the same literal would (-1E-400 as -0.0, 1.10 as 1.1).
+	 * Strings, booleans, Integers and finite Doubles read back as themselves and are returned as they are. A value with
+	 * no JSON form (a cycle, or nesting deeper than 64) is returned as it is.
 	 */
 	public static @Nullable Object targetingValue(final @Nullable Object value) {
-		if (!containsExactDecimal(value, new IdentityHashMap<Object, Boolean>())) {
+		if ((value == null) || (value instanceof String) || (value instanceof Boolean) || (value instanceof Integer)
+				|| ((value instanceof Double) && Double.isFinite((Double) value))) {
 			return value;
 		}
-		return convert(value, true);
+		if (!isAcyclicWithinDepth(value, new IdentityHashMap<Object, Boolean>(), 0)) {
+			return value;
+		}
+		return Json.readPublished(value);
+	}
+
+	private static final int MAX_DEPTH = 64;
+
+	// Jackson writes Maps, Collections and arrays without a cycle check. `ancestors` holds the containers on the
+	// current branch only, so a value shared by two siblings is not a cycle.
+	private static boolean isAcyclicWithinDepth(final @Nullable Object value,
+			final IdentityHashMap<Object, Boolean> ancestors, final int depth) {
+		final Iterable<?> items;
+		if (value instanceof Map) {
+			items = ((Map<?, ?>) value).values();
+		} else if (value instanceof java.util.Collection) {
+			items = (java.util.Collection<?>) value;
+		} else if (value instanceof Object[]) {
+			items = java.util.Arrays.asList((Object[]) value);
+		} else {
+			return true;
+		}
+		if ((depth >= MAX_DEPTH) || (ancestors.put(value, Boolean.TRUE) != null)) {
+			return false;
+		}
+		for (final Object item : items) {
+			if (!isAcyclicWithinDepth(item, ancestors, depth + 1)) {
+				return false;
+			}
+		}
+		ancestors.remove(value);
+		return true;
 	}
 
 	// Only reached when the value holds an ExactDecimal; only the SDK's acyclic copies of a caller's object do.
-	private static @Nullable Object convert(final @Nullable Object value, final boolean toDouble) {
+	private static @Nullable Object unwrap(final @Nullable Object value) {
 		if (value instanceof Json.ExactDecimal) {
-			if (!toDouble) {
-				return new java.math.BigDecimal(value.toString());
-			}
-			// Adding 0.0 turns -0.0 into 0.0: a zero targets as the JSON reader's 0, whatever its sign or exponent.
-			return Double.parseDouble(value.toString()) + 0.0;
+			return new java.math.BigDecimal(value.toString());
 		}
 		if (value instanceof Map) {
 			final Map<Object, @Nullable Object> result = new LinkedHashMap<Object, @Nullable Object>();
 			for (final Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
-				result.put(entry.getKey(), convert(entry.getValue(), toDouble));
+				result.put(entry.getKey(), unwrap(entry.getValue()));
 			}
 			return Collections.unmodifiableMap(result);
 		}
 		if (value instanceof List) {
 			final List<@Nullable Object> result = new ArrayList<@Nullable Object>(((List<?>) value).size());
 			for (final Object item : (List<?>) value) {
-				result.add(convert(item, toDouble));
+				result.add(unwrap(item));
 			}
 			return Collections.unmodifiableList(result);
 		}

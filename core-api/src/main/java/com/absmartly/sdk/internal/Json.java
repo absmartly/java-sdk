@@ -185,6 +185,19 @@ public final class Json {
 		private final String text_;
 	}
 
+	/**
+	 * The value {@code value}'s published JSON reads back as, read as audiences read their own JSON: maps, lists,
+	 * strings, booleans, Integer, Long or BigInteger, and Double for a number with a decimal point or exponent. The
+	 * caller checks for cycles first. A value Jackson cannot write is returned as it is.
+	 */
+	static Object readPublished(final Object value) {
+		try {
+			return MAPPER.readValue(WRITER.writeValueAsBytes(value), Object.class);
+		} catch (IOException | RuntimeException e) {
+			return value;
+		}
+	}
+
 	/** Converts a parsed JSON value (maps, lists, strings, numbers, booleans) to {@code type}. */
 	public static <T> T convert(final Object value, final Class<T> type) {
 		try {

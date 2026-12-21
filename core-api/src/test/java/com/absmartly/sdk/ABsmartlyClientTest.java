@@ -2466,6 +2466,73 @@ class ABsmartlyClientTest extends TestUtils {
 		assertTrue(body.contains("{\"name\":\"zeros\",\"value\":[0.00,0E-10],"), body);
 	}
 
+	public static final class Parts {
+		public List<java.math.BigDecimal> parts = List.of(new java.math.BigDecimal("1.10"));
+		public List<Long> ids = List.of(5L);
+		public java.math.BigDecimal tiny = new java.math.BigDecimal("-1E-400");
+		public List<java.math.BigDecimal> tinies = List.of(new java.math.BigDecimal("-1E-400"));
+	}
+
+	private static Map<String, Object> partsMap() {
+		return Map.of("parts", List.of(new java.math.BigDecimal("1.10")), "ids", List.of(5L), "tiny",
+				new java.math.BigDecimal("-1E-400"), "tinies", List.of(new java.math.BigDecimal("-1E-400")));
+	}
+
+	private static String partsJson() {
+		final String parts = strictAudience(1, "exp_parts",
+				"{\\\"eq\\\":[{\\\"var\\\":\\\"parts\\\"},{\\\"value\\\":[1.10]}]}");
+		final String ids = strictAudience(2, "exp_ids",
+				"{\\\"eq\\\":[{\\\"var\\\":\\\"ids\\\"},{\\\"value\\\":[5]}]}");
+		final String tiny = strictAudience(3, "exp_tiny",
+				"{\\\"eq\\\":[{\\\"var\\\":\\\"tiny\\\"},{\\\"value\\\":-1E-400}]}");
+		final String tinies = strictAudience(4, "exp_tinies",
+				"{\\\"eq\\\":[{\\\"var\\\":\\\"tinies\\\"},{\\\"value\\\":[-1E-400]}]}");
+		return "{\"experiments\":[" + String.join(",", parts, ids, tiny, tinies) + "]}";
+	}
+
+	// Owner decision 2026-12-21: a Map and an object that publish the same JSON target alike, on the numbers that JSON
+	// holds, at any depth. Both overloads publish [1.10] and [5], and both match the same literals.
+	@Test
+	void mapAndObjectAttributesThatPublishTheSameJsonTargetAlike() {
+		for (final boolean asObject : new boolean[]{false, true}) {
+			final FakeTransport transport = FakeTransport.ok(partsJson());
+			try (Context context = client(transport).context(SESSION)) {
+				if (asObject) {
+					context.setAttributes(new Parts());
+				} else {
+					context.setAttributes(partsMap());
+				}
+				assertEquals(1, context.treatment("exp_parts"), "object: " + asObject);
+				assertEquals(1, context.treatment("exp_ids"), "object: " + asObject);
+				assertEquals(List.of(new java.math.BigDecimal("1.10")), context.attribute("parts"));
+			}
+			final String body = putBody(transport);
+			assertTrue(body.contains("{\"name\":\"parts\",\"value\":[1.10],"), body);
+			assertTrue(body.contains("{\"name\":\"ids\",\"value\":[5],"), body);
+		}
+	}
+
+	// A nonzero negative decimal below the double range compares like the same audience literal, which reads as -0.0;
+	// both overloads, as a scalar and inside a list.
+	@Test
+	void aNegativeDecimalThatUnderflowsComparesLikeTheSameLiteral() {
+		for (final boolean asObject : new boolean[]{false, true}) {
+			final FakeTransport transport = FakeTransport.ok(partsJson());
+			try (Context context = client(transport).context(SESSION)) {
+				if (asObject) {
+					context.setAttributes(new Parts());
+				} else {
+					context.setAttributes(partsMap());
+				}
+				assertEquals(1, context.treatment("exp_tiny"), "object: " + asObject);
+				assertEquals(1, context.treatment("exp_tinies"), "object: " + asObject);
+			}
+			final String body = putBody(transport);
+			assertTrue(body.contains("{\"name\":\"tiny\",\"value\":-1E-400,"), body);
+			assertTrue(body.contains("{\"name\":\"tinies\",\"value\":[-1E-400],"), body);
+		}
+	}
+
 	public static final class Price {
 		public java.math.BigDecimal price = new java.math.BigDecimal("19.90");
 		public List<java.math.BigDecimal> parts = List.of(new java.math.BigDecimal("1.10"));

@@ -1479,7 +1479,8 @@ public final class Context implements AutoCloseable {
 					@Override
 					public Object read(final SwitchbackAttributePath path) {
 						final AttributePayload attribute = latestAttribute(path.rootKey(), now);
-						return (attribute != null) ? path.resolveAttribute(attribute.targetValue) : null;
+						// The published value, never the targeting copy: the key is read from the wire JSON.
+						return (attribute != null) ? path.resolveAttribute(attribute.value) : null;
 					}
 				});
 	}

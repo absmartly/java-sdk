@@ -73,20 +73,24 @@ support window.
   matches any list or map attribute whenever the search reaches it, even in a list of only booleans. So a list attribute
   matches in `in` when, before any differing non-boolean candidate, the search reaches either `true` or a candidate
   equal to it. Under an enforced audience, a unit that got variant 0 can now be randomized normally, and its exposures
-  change. Numbers inside lists and maps still compare by Java type, as in 1.x: `1L` does not equal `1`.
+  change.
+- **Audiences and assignment rules see an attribute as its published JSON**, at any depth, whether it was set from a
+  `Map` or from your own object, so equivalent inputs always target alike. A number compares as the same literal in
+  the audience would: a `1L` or `5` inside a list publishes `1` or `5` and now equals that literal (in 1.x, numbers
+  inside lists and maps compared by Java type, so `1L` did not equal `1`), a `BigDecimal` `1.10` equals `1.1`, and
+  `-1E-400` equals the literal `-1E-400`. A value without a JSON number form targets as what it publishes: `NaN` and
+  infinite doubles as strings, a `Character` as a string. Switchback cluster keys are read from the published value.
 
 ### Added
 
 - Switchback serving (cluster-defined switchbacks, see [SWITCHBACK.md](SWITCHBACK.md)), as in 1.10.0, and holdouts.
 - `track(goal, Object)` and `setAttributes(Object)` take any object of yours (a POJO, or on Java 16+ a record),
-  serialized by the shaded Jackson (2.13) into exactly the JSON the equivalent `Map` gives. Audiences and assignment
-  rules see the values that JSON holds: a `byte[]` is its Base64 string, a `Date` its epoch milliseconds, and a number
-  the decimal it is written as, at any depth in lists and maps (compared as the `double` that decimal reads as, like the
-  audience's own numbers, so a zero such as `0.00` is `0.0`). A `float` field's written decimal is the JDK's
-  `Float.toString`, which can differ between JDKs (`2.2856919E9` on 11, `2.285692E9` on 21), so for targeting on exact
-  values prefer `double` or `BigDecimal` fields. `attribute()`, `attributes()` and goal properties return such decimals
-  as plain `BigDecimal`. A value that does not map to a JSON object throws `IllegalArgumentException`. The SDK stays
-  compiled for Java 11; CI runs a records test on JDK 17 and 21.
+  serialized by the shaded Jackson (2.13) into exactly the JSON the equivalent `Map` gives, and targeting the same way
+  (see Breaking changes): a `byte[]` is its Base64 string and a `Date` its epoch milliseconds. A `float`'s written
+  decimal is the JDK's `Float.toString`, which can differ between JDKs (`2.2856919E9` on 11, `2.285692E9` on 21), so
+  for targeting on exact values prefer `double` or `BigDecimal`. `attribute()`, `attributes()` and goal properties
+  return an object's decimals as plain `BigDecimal`. A value that does not map to a JSON object throws
+  `IllegalArgumentException`. The SDK stays compiled for Java 11; CI runs a records test on JDK 17 and 21.
 - `setUnit`, `setUnits`, `setAttribute`, `setAttributes`, `setOverride`, `setOverrides`, `setCustomAssignment` and
   `setCustomAssignments` return the context, for chaining.
 - Typed variables: `variable(key, default)` typed by the default, `variable(key, Class, default)` mapping JSON objects
