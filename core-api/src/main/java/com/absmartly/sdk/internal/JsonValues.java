@@ -20,9 +20,9 @@ public final class JsonValues {
 	}
 
 	/**
-	 * A value as handed back to the caller: the same as stored, except that an SDK-internal exact decimal (from a
-	 * caller's object, see Json.toObject) becomes a plain BigDecimal, also inside maps and lists. A cyclic value (not
-	 * JSON, kept as given) is returned as it is.
+	 * A value as handed back to the caller: the same as stored, except that an SDK-internal exact decimal (from
+	 * JSON capture) becomes a plain BigDecimal, also inside maps and lists. Goal properties may still contain cycles;
+	 * attribute capture rejects them.
 	 */
 	public static @Nullable Object publicValue(final @Nullable Object value) {
 		if (!containsExactDecimal(value, new IdentityHashMap<Object, Boolean>())) {
