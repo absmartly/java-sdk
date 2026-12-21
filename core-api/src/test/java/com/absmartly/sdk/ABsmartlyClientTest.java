@@ -2471,11 +2471,22 @@ class ABsmartlyClientTest extends TestUtils {
 		public List<Long> ids = List.of(5L);
 		public java.math.BigDecimal tiny = new java.math.BigDecimal("-1E-400");
 		public List<java.math.BigDecimal> tinies = List.of(new java.math.BigDecimal("-1E-400"));
+		public List<Object> deep = deepList();
+	}
+
+	// [[[...[5]...]]], 70 lists deep, holding a Long.
+	private static List<Object> deepList() {
+		List<Object> list = List.of(5L);
+		for (int i = 1; i < 70; ++i) {
+			list = List.of(list);
+		}
+		return list;
 	}
 
 	private static Map<String, Object> partsMap() {
 		return Map.of("parts", List.of(new java.math.BigDecimal("1.10")), "ids", List.of(5L), "tiny",
-				new java.math.BigDecimal("-1E-400"), "tinies", List.of(new java.math.BigDecimal("-1E-400")));
+				new java.math.BigDecimal("-1E-400"), "tinies", List.of(new java.math.BigDecimal("-1E-400")), "deep",
+				deepList());
 	}
 
 	private static String partsJson() {
@@ -2487,11 +2498,13 @@ class ABsmartlyClientTest extends TestUtils {
 				"{\\\"eq\\\":[{\\\"var\\\":\\\"tiny\\\"},{\\\"value\\\":-1E-400}]}");
 		final String tinies = strictAudience(4, "exp_tinies",
 				"{\\\"eq\\\":[{\\\"var\\\":\\\"tinies\\\"},{\\\"value\\\":[-1E-400]}]}");
-		return "{\"experiments\":[" + String.join(",", parts, ids, tiny, tinies) + "]}";
+		final String deep = strictAudience(5, "exp_deep", "{\\\"eq\\\":[{\\\"var\\\":\\\"deep\\\"},{\\\"value\\\":"
+				+ "[".repeat(70) + "5" + "]".repeat(70) + "}]}");
+		return "{\"experiments\":[" + String.join(",", parts, ids, tiny, tinies, deep) + "]}";
 	}
 
 	// Owner decision 2026-12-21: a Map and an object that publish the same JSON target alike, on the numbers that JSON
-	// holds, at any depth. Both overloads publish [1.10] and [5], and both match the same literals.
+	// holds, at any depth. Both overloads publish [1.10] and [5], and both match the same literals, 70 lists deep too.
 	@Test
 	void mapAndObjectAttributesThatPublishTheSameJsonTargetAlike() {
 		for (final boolean asObject : new boolean[]{false, true}) {
@@ -2504,6 +2517,7 @@ class ABsmartlyClientTest extends TestUtils {
 				}
 				assertEquals(1, context.treatment("exp_parts"), "object: " + asObject);
 				assertEquals(1, context.treatment("exp_ids"), "object: " + asObject);
+				assertEquals(1, context.treatment("exp_deep"), "object: " + asObject);
 				assertEquals(List.of(new java.math.BigDecimal("1.10")), context.attribute("parts"));
 			}
 			final String body = putBody(transport);

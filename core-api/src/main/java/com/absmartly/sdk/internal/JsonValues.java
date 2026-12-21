@@ -44,25 +44,23 @@ public final class JsonValues {
 	 * decimal point or exponent), at any depth. So a Map attribute and a caller's object that publish the same JSON
 	 * target alike, on every JDK, and a number compares as the same literal would (-1E-400 as -0.0, 1.10 as 1.1).
 	 * Strings, booleans, Integers and finite Doubles read back as themselves and are returned as they are. A value with
-	 * no JSON form (a cycle, or nesting deeper than 64) is returned as it is.
+	 * no JSON form (a cycle) is returned as it is.
 	 */
 	public static @Nullable Object targetingValue(final @Nullable Object value) {
 		if ((value == null) || (value instanceof String) || (value instanceof Boolean) || (value instanceof Integer)
 				|| ((value instanceof Double) && Double.isFinite((Double) value))) {
 			return value;
 		}
-		if (!isAcyclicWithinDepth(value, new IdentityHashMap<Object, Boolean>(), 0)) {
+		if (!isAcyclic(value, new IdentityHashMap<Object, Boolean>())) {
 			return value;
 		}
 		return Json.readPublished(value);
 	}
 
-	private static final int MAX_DEPTH = 64;
-
 	// Jackson writes Maps, Collections and arrays without a cycle check. `ancestors` holds the containers on the
-	// current branch only, so a value shared by two siblings is not a cycle.
-	private static boolean isAcyclicWithinDepth(final @Nullable Object value,
-			final IdentityHashMap<Object, Boolean> ancestors, final int depth) {
+	// current branch only, so a value shared by two siblings is not a cycle. No depth limit: an object nested as
+	// deep is normalised too, so a Map must be.
+	private static boolean isAcyclic(final @Nullable Object value, final IdentityHashMap<Object, Boolean> ancestors) {
 		final Iterable<?> items;
 		if (value instanceof Map) {
 			items = ((Map<?, ?>) value).values();
@@ -73,11 +71,11 @@ public final class JsonValues {
 		} else {
 			return true;
 		}
-		if ((depth >= MAX_DEPTH) || (ancestors.put(value, Boolean.TRUE) != null)) {
+		if (ancestors.put(value, Boolean.TRUE) != null) {
 			return false;
 		}
 		for (final Object item : items) {
-			if (!isAcyclicWithinDepth(item, ancestors, depth + 1)) {
+			if (!isAcyclic(item, ancestors)) {
 				return false;
 			}
 		}
