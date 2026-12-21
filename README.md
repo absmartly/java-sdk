@@ -224,9 +224,12 @@ context.setUnit("user_id", userId).setAttribute("plan", "pro").setOverride("exp_
 Map<String, Object> attributes = context.attributes();
 ```
 
-`Map` and `List` values are copied when you set them. Any other value you change in place after setting it (an array,
-or your own object) is only picked up by the check after the next `setAttribute`; call `setAttribute` again to apply
-the change.
+Java SDK 2.0 captures an attribute's JSON when you set it, including initial attributes set on the options builder.
+Targeting, switchback cluster lookup and every publish use that capture. If you change a value in place, set that
+attribute again to apply the change. Setting an iterator consumes its remaining elements once; the first and later
+publishes send the captured elements. `attribute()` and `attributes()` return the captured JSON values (for example,
+a date as epoch milliseconds and an array as an unmodifiable list). A value that cannot be captured as JSON is
+rejected with `IllegalArgumentException` at set time.
 
 ### System attributes
 

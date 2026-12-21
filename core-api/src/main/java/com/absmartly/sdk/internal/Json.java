@@ -3,6 +3,8 @@ package com.absmartly.sdk.internal;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
+import org.jspecify.annotations.Nullable;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.ObjectWriter;
@@ -102,20 +104,37 @@ public final class Json {
 			}
 			return (java.util.Map<String, Object>) value;
 		}
-		// Written to JSON and read back, not convertValue: that keeps some Java values (a byte[]) where the publish
-		// writes their JSON form (a Base64 string), so targeting would see a different value than the collector.
-		final Object converted;
-		try (com.fasterxml.jackson.core.JsonParser parser = WRITER_MAPPER.getFactory()
-				.createParser(WRITER.writeValueAsBytes(value))) {
-			parser.nextToken();
-			converted = readExact(parser);
-		} catch (IOException | RuntimeException e) {
-			throw new IllegalArgumentException(notAnObject, e);
-		}
+		return captureObject(value, notAnObject);
+	}
+
+	@SuppressWarnings("unchecked")
+	public static java.util.Map<String, Object> captureObject(final Object value, final String notAnObject) {
+		final Object converted = captureValue(value, notAnObject);
 		if (!(converted instanceof java.util.Map)) {
 			throw new IllegalArgumentException(notAnObject);
 		}
 		return (java.util.Map<String, Object>) converted;
+	}
+
+	/** Captures the publish writer's JSON without retaining a reference to the caller's value. */
+	public static @Nullable Object captureValue(final @Nullable Object value, final String message) {
+		if ((value == null) || (value instanceof String) || (value instanceof Boolean) || (value instanceof Integer)
+				|| ((value instanceof Double) && Double.isFinite((Double) value))) {
+			return value;
+		}
+		try {
+			if (!JsonValues.isAcyclic(value, new java.util.IdentityHashMap<Object, Boolean>())) {
+				throw new IllegalArgumentException("Cyclic JSON value");
+			}
+			try (com.fasterxml.jackson.core.JsonParser parser = WRITER_MAPPER.getFactory()
+					.createParser(WRITER.writeValueAsBytes(value))) {
+				parser.nextToken();
+				return readExact(parser);
+			}
+		} catch (IOException | RuntimeException | StackOverflowError e) {
+			// A cycle through bean properties or an excessively deep value can exceed the writer's stack.
+			throw new IllegalArgumentException(message, e);
+		}
 	}
 
 	// A JSON value as Maps, Lists, Strings, Booleans, numbers and null, with every number written back exactly as it
@@ -131,14 +150,14 @@ public final class Json {
 				parser.nextToken();
 				map.put(name, readExact(parser));
 			}
-			return map;
+			return java.util.Collections.unmodifiableMap(map);
 		}
 		case START_ARRAY: {
 			final java.util.List<Object> list = new java.util.ArrayList<Object>();
 			while (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.END_ARRAY) {
 				list.add(readExact(parser));
 			}
-			return list;
+			return java.util.Collections.unmodifiableList(list);
 		}
 		case VALUE_STRING:
 			return parser.getText();
@@ -183,19 +202,6 @@ public final class Json {
 		}
 
 		private final String text_;
-	}
-
-	/**
-	 * The value {@code value}'s published JSON reads back as, read as audiences read their own JSON: maps, lists,
-	 * strings, booleans, Integer, Long or BigInteger, and Double for a number with a decimal point or exponent. The
-	 * caller checks for cycles first. A value Jackson cannot write is returned as it is.
-	 */
-	static Object readPublished(final Object value) {
-		try {
-			return MAPPER.readValue(WRITER.writeValueAsBytes(value), Object.class);
-		} catch (IOException | RuntimeException e) {
-			return value;
-		}
 	}
 
 	/** Converts a parsed JSON value (maps, lists, strings, numbers, booleans) to {@code type}. */

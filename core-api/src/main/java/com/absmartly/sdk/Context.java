@@ -33,6 +33,7 @@ import com.absmartly.sdk.internal.Clock;
 import com.absmartly.sdk.internal.Concurrency;
 import com.absmartly.sdk.internal.Futures;
 import com.absmartly.sdk.internal.Json;
+import com.absmartly.sdk.internal.JsonValues;
 import com.absmartly.sdk.internal.SdkVersion;
 import com.absmartly.sdk.internal.SwitchbackAssigner;
 import com.absmartly.sdk.internal.SwitchbackAttributePath;
@@ -112,7 +113,7 @@ public final class Context implements AutoCloseable {
 		assigners_ = new HashMap<String, VariantAssigner>(units_.size());
 		hashedUnits_ = new HashMap<String, byte[]>(units_.size());
 
-		setAttributes(options.attributes());
+		options.capturedAttributes().forEach(this::addCapturedAttribute);
 
 		overrides_ = new HashMap<String, Integer>(options.overrides());
 		cassignments_ = new HashMap<String, Integer>(options.customAssignments());
@@ -615,7 +616,7 @@ public final class Context implements AutoCloseable {
 			for (int i = attributes_.size(); i-- > 0;) {
 				final AttributePayload attr = attributes_.get(i);
 				if (name.equals(attr.name)) {
-					return com.absmartly.sdk.internal.JsonValues.publicValue(attr.value);
+					return JsonValues.publicValue(attr.value);
 				}
 			}
 
@@ -625,15 +626,20 @@ public final class Context implements AutoCloseable {
 		}
 	}
 
-	/** Sets an attribute for audiences and assignment rules; it is also published. Returns this context. */
+	/**
+	 * Captures an attribute as JSON for targeting and publishing. Later changes to the supplied value are ignored.
+	 * Throws {@link IllegalArgumentException} if the value cannot be captured as JSON. Returns this context.
+	 */
 	public Context setAttribute(final String name, @Nullable final Object value) {
 		checkNotClosed();
-
-		final Object snapshot = com.absmartly.sdk.internal.JsonValues.snapshotValue(value);
-		Concurrency.addRW(contextLock_, attributes_, new AttributePayload(name, snapshot,
-				com.absmartly.sdk.internal.JsonValues.targetingValue(snapshot), clock_.millis()));
-		attrsSeq_.incrementAndGet();
+		addCapturedAttribute(name, Json.captureValue(value, "Attribute '" + name + "' cannot be captured as JSON."));
 		return this;
+	}
+
+	private void addCapturedAttribute(final String name, final @Nullable Object captured) {
+		Concurrency.addRW(contextLock_, attributes_, new AttributePayload(name, captured,
+				JsonValues.targetingValue(captured), clock_.millis()));
+		attrsSeq_.incrementAndGet();
 	}
 
 	/** The latest value of every attribute, as an unmodifiable snapshot. */
@@ -643,7 +649,7 @@ public final class Context implements AutoCloseable {
 		try {
 			readLock.lock();
 			for (final AttributePayload attr : attributes_) {
-				result.put(attr.name, com.absmartly.sdk.internal.JsonValues.publicValue(attr.value));
+				result.put(attr.name, JsonValues.publicValue(attr.value));
 			}
 			return Collections.unmodifiableMap(result);
 		} finally {
@@ -651,7 +657,7 @@ public final class Context implements AutoCloseable {
 		}
 	}
 
-	/** Sets every attribute in the map. Returns this context. */
+	/** Captures each attribute in the map as in {@link #setAttribute(String, Object)}. Returns this context. */
 	public Context setAttributes(final Map<String, ?> attributes) {
 		for (Map.Entry<String, ?> entry : attributes.entrySet()) {
 			setAttribute(entry.getKey(), entry.getValue());
@@ -663,11 +669,16 @@ public final class Context implements AutoCloseable {
 	 * Sets the attributes of an object of your own (a POJO, or on Java 16+ a record): it is converted to its JSON
 	 * object (public fields and getters, or record components), and each property becomes an attribute holding the
 	 * JSON value, so a date is its epoch milliseconds, an enum its name and an array a list, exactly as they publish. A
-	 * {@code Map} with String keys is used as it is. Throws {@link IllegalArgumentException} if the object does not map
-	 * to a JSON object. Returns this context.
+	 * {@code Map} with String keys is handled as by {@link #setAttributes(Map)}. Throws {@link IllegalArgumentException}
+	 * if the object does not map to a JSON object. Returns this context.
 	 */
 	public Context setAttributes(final Object attributes) {
-		return setAttributes(Json.toObject(attributes, "Attributes must be of type object."));
+		checkNotClosed();
+		if (attributes instanceof Map) {
+			return setAttributes(Json.toObject(attributes, "Attributes must be of type object."));
+		}
+		Json.captureObject(attributes, "Attributes must be of type object.").forEach(this::addCapturedAttribute);
+		return this;
 	}
 
 	/**
@@ -1479,7 +1490,6 @@ public final class Context implements AutoCloseable {
 					@Override
 					public Object read(final SwitchbackAttributePath path) {
 						final AttributePayload attribute = latestAttribute(path.rootKey(), now);
-						// The published value, never the targeting copy: the key is read from the wire JSON.
 						return (attribute != null) ? path.resolveAttribute(attribute.value) : null;
 					}
 				});

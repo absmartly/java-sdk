@@ -828,7 +828,7 @@ class ABsmartlyClientTest extends TestUtils {
 
 	@Test
 	@SuppressWarnings("unchecked")
-	void setAttributeSnapshotsNestedContainersOnly() {
+	void setAttributeSnapshotsContainersAndOtherValuesAsJson() {
 		final ABsmartlyClient client = client(FakeTransport.ok(CONTEXT_JSON));
 		final Context context = client.context(SESSION);
 		final List<String> tags = new ArrayList<>(List.of("a"));
@@ -841,9 +841,10 @@ class ABsmartlyClientTest extends TestUtils {
 		context.setAttribute("set", set);
 		context.setAttribute("array", array);
 		context.setAttribute("path", path);
-		assertSame(set, context.attribute("set"), "sets keep their type, as audiences see them in 1.x");
-		assertSame(array, context.attribute("array"), "arrays keep their type");
-		assertSame(path, context.attribute("path"), "an Iterable that is not a list is kept as is");
+		assertEquals(List.of("vip"), context.attribute("set"));
+		array[0] = "changed";
+		assertEquals(List.of("vip"), context.attribute("array"));
+		assertEquals(path.toUri().toString(), context.attribute("path"));
 		final Iterable<String> iterable = () -> List.of("x").iterator();
 		assertSame(iterable, com.absmartly.sdk.internal.JsonValues.snapshotValue(iterable));
 		context.track("goal", Map.of("path", path));
@@ -2391,10 +2392,8 @@ class ABsmartlyClientTest extends TestUtils {
 		assertTrue(new String(put.body(), StandardCharsets.UTF_8).contains("\"name\":\"due\""));
 	}
 
-	// A cyclic map is not JSON: reading it back, and delivering a goal with it, behaves as before the decimal
-	// unwrapping (no StackOverflowError); publishing it still fails to encode.
 	@Test
-	void aCyclicValueIsReturnedAsItIs() {
+	void cyclicAttributeIsRejectedWithoutChangingGoalCallbacks() {
 		final ABsmartlyClient client = inlineClient(FakeTransport.ok(CONTEXT_JSON));
 		final Context context = client.newContext(SESSION);
 		final Map<String, Object> cyclic = new java.util.HashMap<>();
@@ -2405,9 +2404,8 @@ class ABsmartlyClientTest extends TestUtils {
 				goals.add((GoalEvent) event);
 			}
 		});
-		context.setAttribute("cyclic", cyclic);
-		assertNotNull(context.attribute("cyclic"));
-		assertNotNull(context.attributes().get("cyclic"));
+		assertThrows(IllegalArgumentException.class, () -> context.setAttribute("cyclic", cyclic));
+		assertFalse(context.attributes().containsKey("cyclic"));
 		context.track("goal", cyclic);
 		assertEquals(1, goals.size());
 	}
@@ -2474,7 +2472,6 @@ class ABsmartlyClientTest extends TestUtils {
 		public List<Object> deep = deepList();
 	}
 
-	// [[[...[5]...]]], 70 lists deep, holding a Long.
 	private static List<Object> deepList() {
 		List<Object> list = List.of(5L);
 		for (int i = 1; i < 70; ++i) {
@@ -2503,8 +2500,6 @@ class ABsmartlyClientTest extends TestUtils {
 		return "{\"experiments\":[" + String.join(",", parts, ids, tiny, tinies, deep) + "]}";
 	}
 
-	// Owner decision 2026-12-21: a Map and an object that publish the same JSON target alike, on the numbers that JSON
-	// holds, at any depth. Both overloads publish [1.10] and [5], and both match the same literals, 70 lists deep too.
 	@Test
 	void mapAndObjectAttributesThatPublishTheSameJsonTargetAlike() {
 		for (final boolean asObject : new boolean[]{false, true}) {
@@ -2889,6 +2884,130 @@ class ABsmartlyClientTest extends TestUtils {
 		public int getCount() {
 			return reads.incrementAndGet();
 		}
+	}
+
+	public static final class CounterAttributes {
+		public final Counter counter = new Counter();
+	}
+
+	private static String attributeAudience(final String name, final String literal) {
+		final String condition = "{\"eq\":[{\"var\":\"" + name + "\"},{\"value\":" + literal + "}]}";
+		return "{\"experiments\":[" + strictAudience(1, "match", condition.replace("\"", "\\\"")) + "]}";
+	}
+
+	private static List<String> putBodies(final FakeTransport transport) {
+		final List<String> bodies = new ArrayList<>();
+		for (final Transport.Request request : transport.requests) {
+			if ("PUT".equals(request.method())) {
+				bodies.add(new String(request.body(), StandardCharsets.UTF_8));
+			}
+		}
+		return bodies;
+	}
+
+	private static void assertRepeatedAttribute(final Context context, final FakeTransport transport,
+			final String json) {
+		context.track("first");
+		context.publish();
+		context.track("second");
+		context.publish();
+		final List<String> bodies = putBodies(transport);
+		assertEquals(2, bodies.size());
+		for (final String body : bodies) {
+			assertTrue(body.contains(json), body);
+		}
+	}
+
+	@Test
+	void aCountingGetterAndTheEquivalentMapTargetAndPublishAlike() {
+		for (int input = 0; input < 3; ++input) {
+			final CounterAttributes bean = new CounterAttributes();
+			final FakeTransport transport = FakeTransport.ok(attributeAudience("counter", "{\"count\":1}"));
+			try (Context context = client(transport).context(SESSION)) {
+				if (input == 0) {
+					context.setAttributes(Map.of("counter", bean.counter));
+				} else if (input == 1) {
+					context.setAttributes(bean);
+				} else {
+					context.setAttributes(Map.of("counter", Map.of("count", 1)));
+				}
+				assertEquals(1, context.treatment("match"));
+				assertRepeatedAttribute(context, transport, "\"name\":\"counter\",\"value\":{\"count\":1}");
+				assertEquals(input == 2 ? 0 : 1, bean.counter.reads.get());
+			}
+		}
+	}
+
+	@Test
+	void aMutableDateOnlyChangesTargetingAndPublishingWhenSetAgain() {
+		final FakeTransport transport = FakeTransport.ok(attributeAudience("when", "5"));
+		try (Context context = client(transport).context(SESSION)) {
+			final java.util.Date date = new java.util.Date(5);
+			context.setAttribute("when", date);
+			date.setTime(6);
+			assertEquals(5, context.attribute("when"));
+			assertEquals(1, context.treatment("match"));
+			assertRepeatedAttribute(context, transport, "\"name\":\"when\",\"value\":5,");
+			context.setAttribute("when", date);
+			assertEquals(6, context.attribute("when"));
+			assertEquals(0, context.treatment("match"));
+			context.track("third");
+			context.publish();
+			final String body = putBodies(transport).get(2);
+			assertTrue(body.contains("\"name\":\"when\",\"value\":6,"), body);
+		}
+	}
+
+	public static final class IteratorBean {
+		public final java.util.Iterator<String> items;
+
+		IteratorBean(final java.util.Iterator<String> items) {
+			this.items = items;
+		}
+	}
+
+	private static java.util.Iterator<String> countedIterator(final AtomicInteger advances) {
+		return List.of("pro", "beta").stream().peek(ignored -> advances.incrementAndGet()).iterator();
+	}
+
+	@Test
+	void directAndNestedIteratorsKeepTheirElementsOnEveryPut() {
+		for (final boolean nested : new boolean[]{false, true}) {
+			final String elements = "[\"pro\",\"beta\"]";
+			final String expected = nested ? "{\"items\":" + elements + "}" : elements;
+			final FakeTransport transport = FakeTransport.ok(attributeAudience("tags", expected));
+			final AtomicInteger advances = new AtomicInteger();
+			try (Context context = client(transport).context(SESSION)) {
+				final java.util.Iterator<String> iterator = countedIterator(advances);
+				if (nested) {
+					context.setAttributes(Map.of("tags", new IteratorBean(iterator)));
+				} else {
+					context.setAttribute("tags", iterator);
+				}
+				assertEquals(2, advances.get());
+				assertEquals(1, context.treatment("match"));
+				assertRepeatedAttribute(context, transport, "\"name\":\"tags\",\"value\":" + expected);
+				assertEquals(2, advances.get());
+			}
+		}
+	}
+
+	@Test
+	void initialAttributesAreCapturedBeforeBuildingAndCanBeReusedAcrossContexts() {
+		final AtomicInteger advances = new AtomicInteger();
+		final ContextOptions.Builder builder = ContextOptions.builder().units(SESSION.units())
+				.publishDelay(SESSION.publishDelay()).attributes(Map.of("tags", countedIterator(advances)));
+		assertEquals(2, advances.get());
+		final ContextOptions options = builder.build();
+		assertEquals(List.of("pro", "beta"), options.attributes().get("tags"));
+		for (int i = 0; i < 2; ++i) {
+			final FakeTransport transport = FakeTransport.ok(attributeAudience("tags", "[\"pro\",\"beta\"]"));
+			try (Context context = client(transport).context(options)) {
+				assertEquals(1, context.treatment("match"));
+				assertRepeatedAttribute(context, transport, "\"name\":\"tags\",\"value\":[\"pro\",\"beta\"]");
+			}
+		}
+		assertEquals(2, advances.get());
 	}
 
 	@Test

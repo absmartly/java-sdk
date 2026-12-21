@@ -8,6 +8,8 @@ import java.util.Map;
 import org.jspecify.annotations.Nullable;
 
 import com.absmartly.sdk.event.EventListener;
+import com.absmartly.sdk.internal.Json;
+import com.absmartly.sdk.internal.JsonValues;
 
 /**
  * The immutable options of one context: its units, initial attributes, overrides and custom assignments, and its
@@ -28,7 +30,7 @@ public final class ContextOptions {
 
 	private ContextOptions(final Builder builder) {
 		units_ = Collections.unmodifiableMap(new LinkedHashMap<String, Object>(builder.units_));
-		attributes_ = com.absmartly.sdk.internal.JsonValues.snapshot(builder.attributes_);
+		attributes_ = Collections.unmodifiableMap(new LinkedHashMap<>(builder.attributes_));
 		overrides_ = Collections.unmodifiableMap(new LinkedHashMap<String, Integer>(builder.overrides_));
 		customAssignments_ = Collections
 				.unmodifiableMap(new LinkedHashMap<String, Integer>(builder.customAssignments_));
@@ -44,6 +46,10 @@ public final class ContextOptions {
 	}
 
 	public Map<String, @Nullable Object> attributes() {
+		return JsonValues.publicValues(attributes_);
+	}
+
+	Map<String, @Nullable Object> capturedAttributes() {
 		return attributes_;
 	}
 
@@ -112,13 +118,14 @@ public final class ContextOptions {
 			return this;
 		}
 
+		/** Captures the initial attribute as JSON, as in {@link Context#setAttribute(String, Object)}. */
 		public Builder attribute(final String name, final @Nullable Object value) {
-			attributes_.put(name, value);
+			attributes_.put(name, Json.captureValue(value, "Attribute '" + name + "' cannot be captured as JSON."));
 			return this;
 		}
 
 		public Builder attributes(final Map<String, ?> attributes) {
-			attributes_.putAll(attributes);
+			attributes.forEach(this::attribute);
 			return this;
 		}
 

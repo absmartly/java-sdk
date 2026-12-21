@@ -12,8 +12,7 @@ public class AttributePayload {
 	public String name;
 	public Object value;
 	public long setAt;
-	// The value audiences and assignment rules evaluate: the published JSON of value, read back as audiences read
-	// their own JSON (see JsonValues.targetingValue). Switchback keys read value itself. Not published.
+	// Audience decimals are doubles; value retains the wire representation for publishing and switchbacks.
 	@JsonIgnore
 	public transient Object targetValue;
 

@@ -1,17 +1,12 @@
 package com.absmartly.sdk.internal;
 
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collection;
 import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
-import com.fasterxml.jackson.databind.ObjectMapper;
 
 // A switchback cluster attribute path, resolved exactly like the Collector's
 // SwitchbackAttributePath: "/" separates segments, a segment wrapped in ' or " is a literal key,
@@ -21,7 +16,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 // contains a '.' (dotted paths are not a nesting syntax; nesting is written with '/').
 public final class SwitchbackAttributePath {
 	private static final Logger log = LoggerFactory.getLogger(SwitchbackAttributePath.class);
-	private static final ObjectMapper JSON = new ObjectMapper();
 	private static final int MAX_DEPTH = 64;
 
 	private final List<String> keys;
@@ -65,61 +59,33 @@ public final class SwitchbackAttributePath {
 		return resolveFrom(attributes, 0);
 	}
 
-	// Resolves the path below rootKey() in an SDK attribute value, read as the Collector reads it:
-	// the value's JSON encoding decoded by Jackson into Map, List, String, Boolean, Integer, Long,
-	// BigInteger or Double. Returns null when the value has no JSON encoding, contains a Map,
-	// Collection or array cycle, or nests those deeper than MAX_DEPTH.
-	public Object resolveAttribute(final Object rootValue) {
-		if (rootValue == null) {
+	// Walk the captured wire tree, not the audience view: decimal tokens cannot name clusters.
+	public Object resolveAttribute(final Object captured) {
+		if (!withinDepth(captured, 0)) {
+			log.warn("Switchback cluster attribute '{}' is nested deeper than {}", rootKey(), MAX_DEPTH);
 			return null;
 		}
-		final Object decoded;
-		if ((rootValue instanceof String) || (rootValue instanceof Boolean) || (rootValue instanceof Integer)
-				|| (rootValue instanceof Long)) {
-			// Each of these decodes back to an equal value of the same type.
-			decoded = rootValue;
-		} else {
-			try {
-				// Jackson recurses into Maps, Collections and arrays without a cycle check, so a
-				// cycle through them would end in a StackOverflowError.
-				if (!isAcyclicWithinDepth(rootValue, new IdentityHashMap<Object, Boolean>(), 0)) {
-					log.warn("Switchback cluster attribute '{}' is cyclic or nested deeper than {}", rootKey(),
-							MAX_DEPTH);
-					return null;
-				}
-				decoded = JSON.readValue(JSON.writeValueAsBytes(rootValue), Object.class);
-			} catch (Exception e) {
-				log.warn("Switchback cluster attribute '{}' cannot be encoded as JSON: {}", rootKey(),
-						e.getClass().getName());
-				return null;
-			}
-		}
-		return resolveFrom(decoded, 1);
+		return resolveFrom(captured, 1);
 	}
 
-	// `path` holds the containers on the current branch only, so a value shared by two siblings is
-	// not a cycle.
-	private static boolean isAcyclicWithinDepth(final Object value, final IdentityHashMap<Object, Boolean> path,
-			final int depth) {
+	// The capture already rejected cycles. Keep the switchback depth bound independently of targeting.
+	private static boolean withinDepth(final Object value, final int depth) {
 		final Iterable<?> children;
 		if (value instanceof Map) {
 			children = ((Map<?, ?>) value).values();
-		} else if (value instanceof Collection) {
-			children = (Collection<?>) value;
-		} else if (value instanceof Object[]) {
-			children = Arrays.asList((Object[]) value);
+		} else if (value instanceof List) {
+			children = (List<?>) value;
 		} else {
 			return true;
 		}
-		if ((depth >= MAX_DEPTH) || (path.put(value, Boolean.TRUE) != null)) {
+		if (depth >= MAX_DEPTH) {
 			return false;
 		}
 		for (final Object child : children) {
-			if (!isAcyclicWithinDepth(child, path, depth + 1)) {
+			if (!withinDepth(child, depth + 1)) {
 				return false;
 			}
 		}
-		path.remove(value);
 		return true;
 	}
 

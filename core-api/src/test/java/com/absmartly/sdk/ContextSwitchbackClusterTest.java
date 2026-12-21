@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -276,9 +277,7 @@ class ContextSwitchbackClusterTest {
 		public Map<String, Object> info = TestUtils.mapOf("cluster", new BigDecimal("1E+400"));
 	}
 
-	// Owner decision 2026-12-21: the cluster key is read from the published value, never from the audience copy. The
-	// wire value 1E+400 is a JSON number, not a key, so both overloads serve an ineligible control and expose nothing.
-	// (The audience copy reads it as an infinite double, which JSON would write as the string "Infinity".)
+	// Re-encoding the audience double would turn 1E+400 into the string key "Infinity".
 	@Test
 	void aNumberBeyondTheDoubleRangeIsNoClusterKeyFromEitherOverload() {
 		for (final boolean asObject : new boolean[]{false, true}) {
@@ -294,15 +293,14 @@ class ContextSwitchbackClusterTest {
 		}
 	}
 
-	// A value with no JSON encoding has no cluster key.
 	@Test
-	void unencodableAttributeValuesAreIneligible() {
+	void unencodableAttributeValuesAreRejectedAtSetTime() {
 		final Map<String, Object> cyclic = new HashMap<String, Object>();
 		cyclic.put("self", cyclic);
 		final Object[] values = {cyclic, new Object()};
 		for (final Object value : values) {
 			final Context context = createContext(dataOf(attributeSwitchback("geo/city")));
-			context.setAttribute("geo", value);
+			assertThrows(IllegalArgumentException.class, () -> context.setAttribute("geo", value));
 			assertEquals(0, context.treatment("exp_sb"));
 			assertEquals(0, context.pendingEventCount());
 		}

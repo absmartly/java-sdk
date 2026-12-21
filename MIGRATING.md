@@ -175,7 +175,7 @@ behaviour.
 | `getUnitValue(t)` | `unitValue(t)` |
 | `getUnits()` | `units()` (unmodifiable) |
 | `getUnitValues()` | `unitValues()` (unmodifiable) |
-| `setAttribute(n, v)` / `setAttributes(map)` | same, returning the context (`setAttributes` takes `Map<String, ?>`, or any object whose properties become attributes); a map or list value is copied when set; a value that is your own object is serialized without your Jackson annotations (see below) |
+| `setAttribute(n, v)` / `setAttributes(map)` | same, returning the context (`setAttributes` takes `Map<String, ?>`, or any object whose properties become attributes); all attribute values are captured as JSON when set (see below) |
 | `getAttribute(n)` | `attribute(n)` |
 | `getAttributes()` | `attributes()` (unmodifiable) |
 | `setOverride(e, v)` / `setOverrides(map)` | same, returning the context |
@@ -202,6 +202,12 @@ context.setAttribute("profile", mapper.convertValue(objectNode, Map.class));
 ```
 
 Strings, numbers, booleans, maps, lists, sets, arrays, `BigDecimal`, `UUID` and `Path` publish as in 1.x.
+
+Attribute setters, including those on `ContextOptions.Builder`, capture the wire JSON once. Targeting, switchback
+cluster lookup and publishing reuse it. Set the attribute again to apply a later mutation. An iterator is advanced at
+set time, and its captured elements are sent on the first and later publishes. Accessors return the captured JSON
+values rather than the original Java objects. An attribute value without a JSON encoding throws
+`IllegalArgumentException` when set. Goal properties are not affected by this attribute change.
 
 ### Goals, publish, refresh, close
 

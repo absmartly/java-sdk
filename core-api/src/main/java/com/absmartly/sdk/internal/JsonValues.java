@@ -9,20 +9,13 @@ import java.util.Map;
 
 import org.jspecify.annotations.Nullable;
 
-/**
- * Snapshots the JSON containers a caller passes as attribute or goal values, so later changes to them cannot reach
- * a queued publish or an event. Only Map and List are copied (into unmodifiable copies, recursively); every other
- * value, including sets, arrays and other objects, is kept as it was given, so audiences and serialization see the
- * same types as in 1.x.
- */
+/** JSON snapshots for attributes, and container copies for goal properties. */
 public final class JsonValues {
 	private JsonValues() {}
 
-	public static Map<String, Object> snapshot(final Map<String, ?> values) {
-		final Map<String, Object> result = new LinkedHashMap<String, Object>();
-		for (final Map.Entry<String, ?> entry : values.entrySet()) {
-			result.put(entry.getKey(), snapshotValue(entry.getValue()));
-		}
+	public static Map<String, @Nullable Object> publicValues(final Map<String, @Nullable Object> captured) {
+		final Map<String, @Nullable Object> result = new LinkedHashMap<>();
+		captured.forEach((name, value) -> result.put(name, publicValue(value)));
 		return Collections.unmodifiableMap(result);
 	}
 
@@ -35,32 +28,19 @@ public final class JsonValues {
 		if (!containsExactDecimal(value, new IdentityHashMap<Object, Boolean>())) {
 			return value;
 		}
-		return unwrap(value);
+		return convert(value, false);
 	}
 
-	/**
-	 * A value as audiences and assignment rules evaluate it: its published JSON, read back as the audience's own JSON
-	 * is read (maps, lists, strings, booleans, Integer, Long or BigInteger, and Double for any number written with a
-	 * decimal point or exponent), at any depth. So a Map attribute and a caller's object that publish the same JSON
-	 * target alike, on every JDK, and a number compares as the same literal would (-1E-400 as -0.0, 1.10 as 1.1).
-	 * Strings, booleans, Integers and finite Doubles read back as themselves and are returned as they are. A value with
-	 * no JSON form (a cycle) is returned as it is.
-	 */
-	public static @Nullable Object targetingValue(final @Nullable Object value) {
-		if ((value == null) || (value instanceof String) || (value instanceof Boolean) || (value instanceof Integer)
-				|| ((value instanceof Double) && Double.isFinite((Double) value))) {
-			return value;
+	/** Audience literals read JSON decimals as doubles, independently of the exact form kept for publishing. */
+	public static @Nullable Object targetingValue(final @Nullable Object captured) {
+		if (containsExactDecimal(captured, new IdentityHashMap<Object, Boolean>())) {
+			return convert(captured, true);
 		}
-		if (!isAcyclic(value, new IdentityHashMap<Object, Boolean>())) {
-			return value;
-		}
-		return Json.readPublished(value);
+		return captured;
 	}
 
-	// Jackson writes Maps, Collections and arrays without a cycle check. `ancestors` holds the containers on the
-	// current branch only, so a value shared by two siblings is not a cycle. No depth limit: an object nested as
-	// deep is normalised too, so a Map must be.
-	private static boolean isAcyclic(final @Nullable Object value, final IdentityHashMap<Object, Boolean> ancestors) {
+	// Only follows containers whose iteration is part of their collection contract, not arbitrary Iterables.
+	static boolean isAcyclic(final @Nullable Object value, final IdentityHashMap<Object, Boolean> ancestors) {
 		final Iterable<?> items;
 		if (value instanceof Map) {
 			items = ((Map<?, ?>) value).values();
@@ -83,22 +63,25 @@ public final class JsonValues {
 		return true;
 	}
 
-	// Only reached when the value holds an ExactDecimal; only the SDK's acyclic copies of a caller's object do.
-	private static @Nullable Object unwrap(final @Nullable Object value) {
+	// Exact decimals only occur in acyclic trees captured by the SDK.
+	private static @Nullable Object convert(final @Nullable Object value, final boolean forTargeting) {
 		if (value instanceof Json.ExactDecimal) {
+			if (forTargeting) {
+				return Double.parseDouble(value.toString());
+			}
 			return new java.math.BigDecimal(value.toString());
 		}
 		if (value instanceof Map) {
 			final Map<Object, @Nullable Object> result = new LinkedHashMap<Object, @Nullable Object>();
 			for (final Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
-				result.put(entry.getKey(), unwrap(entry.getValue()));
+				result.put(entry.getKey(), convert(entry.getValue(), forTargeting));
 			}
 			return Collections.unmodifiableMap(result);
 		}
 		if (value instanceof List) {
 			final List<@Nullable Object> result = new ArrayList<@Nullable Object>(((List<?>) value).size());
 			for (final Object item : (List<?>) value) {
-				result.add(unwrap(item));
+				result.add(convert(item, forTargeting));
 			}
 			return Collections.unmodifiableList(result);
 		}

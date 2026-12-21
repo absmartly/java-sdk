@@ -6,8 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -99,20 +97,8 @@ class SwitchbackAttributePathTest {
 	}
 
 	@Test
-	void cyclicOrTooDeepValuesHaveNoKey() {
+	void capturedTreeStillHasASwitchbackDepthBound() {
 		final SwitchbackAttributePath path = SwitchbackAttributePath.parseSupported("geo/city");
-
-		final Map<String, Object> self = new HashMap<String, Object>();
-		self.put("city", "Porto");
-		self.put("self", self);
-		assertNull(path.resolveAttribute(self));
-
-		final Map<String, Object> outer = new HashMap<String, Object>();
-		final List<Object> list = new ArrayList<Object>();
-		list.add(new Object[]{outer});
-		outer.put("city", "Porto");
-		outer.put("items", list);
-		assertNull(path.resolveAttribute(outer));
 
 		// 65 nested maps: one past the depth bound.
 		Map<String, Object> deep = TestUtils.mapOf("leaf", "x");

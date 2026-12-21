@@ -81,6 +81,12 @@ support window.
   `-1E-400` equals the literal `-1E-400`. A value without a JSON number form targets as what it publishes: `NaN` and
   infinite doubles as strings, a `Character` as a string. Switchback cluster keys are read from the published value.
 
+- **Attributes are captured as JSON at set time**, including on the options builder. Targeting, switchback keys and
+  all publishes use that capture. Mutating a supplied value has no effect until you set it again. An iterator's
+  remaining elements are read once and included in every publish, starting with the first. Attribute accessors return
+  captured JSON values rather than caller-owned objects. Values that cannot be captured as JSON are rejected at set
+  time with `IllegalArgumentException`.
+
 ### Added
 
 - Switchback serving (cluster-defined switchbacks, see [SWITCHBACK.md](SWITCHBACK.md)), as in 1.10.0, and holdouts.
@@ -112,10 +118,7 @@ support window.
   sent and returned unchanged. A custom `Transport` is not affected. See
   [Compressed context responses](README.md#compressed-context-responses).
 - A cached assignment is re-checked once per attribute change, not on every read after `setAttribute` (1.10.1).
-  2.0 copies `Map` and `List` attribute values when they are set, so changing those in place never affected 2.0. Any
-  other value you change in place (an array, or your own object) is picked up only by the check after the next
-  `setAttribute`, as in 1.10.1: call `setAttribute` again to apply it. Assignments and exposures for attributes set
-  with `setAttribute` are unchanged.
+  In 2.0, explicitly set the attribute again to capture any changes to the caller's value.
 - A switchback field of the wrong JSON shape is read as null with a warning instead of failing the context (an
   unreadable `switchbackClusterValues` allow-list never widens eligibility: a value that is not a list admits no
   cluster, an entry that is not a string, number or boolean matches no cluster while the valid entries of the same
