@@ -13,7 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Response content codings for {@link com.absmartly.sdk.DefaultHTTPClient}: gzip always, br only when the optional
+ * Response content codings for the default transport ({@code JdkHttpTransport}): gzip always, br only when the optional
  * {@code org.brotli:dec} decoder is on the classpath. The decoder is looked up by name, so core-api has no reference to
  * it and nothing changes for applications (or shrinkers such as R8) without it. Not part of the supported API.
  */
