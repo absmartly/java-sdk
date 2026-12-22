@@ -301,6 +301,41 @@ class ContextSwitchbackClusterTest {
 		}
 	}
 
+	public static final class Link {
+		public final Object k;
+
+		Link(final Object k) {
+			this.k = k;
+		}
+	}
+
+	// 1.x served the object path only: its cycle guard also hid Map and list values nested deeper than 64.
+	@Test
+	void aSixtyFiveStepPathServesAndExposes() {
+		final String keys = "geo" + "/k".repeat(65);
+		final String mixed = "geo" + "/k/0".repeat(32) + "/k";
+		Object object = "Porto";
+		Object map = "Porto";
+		Object list = "Porto";
+		for (int i = 0; i < 65; ++i) {
+			object = new Link(object);
+			map = TestUtils.mapOf("k", map);
+			list = (i % 2 == 0) ? TestUtils.mapOf("k", list) : TestUtils.listOf(list);
+		}
+		final Object[][] cases = {{keys, object}, {keys, map}, {mixed, list}};
+		for (final Object[] c : cases) {
+			clock.now = ANCHOR;
+			final Context context = createContext(dataOf(attributeSwitchback((String) c[0])));
+			context.setAttribute("geo", c[1]);
+			assertArrayEquals(expectedSchedule("Porto"), peekSchedule(context), String.valueOf(c[1]));
+			clock.now = ANCHOR + 10;
+			assertEquals(expected("Porto", 0), context.treatment("exp_sb"));
+			Mockito.clearInvocations(eventHandler);
+			assertArrayEquals(new ExposurePayload[]{exposure(expected("Porto", 0), ANCHOR + 10, true, false)},
+					publishExposures(context));
+		}
+	}
+
 	public static final class Info {
 		public Map<String, Object> info = TestUtils.mapOf("cluster", new BigDecimal("1E+400"));
 	}

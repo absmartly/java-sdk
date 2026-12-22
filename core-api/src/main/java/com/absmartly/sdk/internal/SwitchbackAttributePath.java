@@ -5,9 +5,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 // A switchback cluster attribute path, resolved exactly like the Collector's
 // SwitchbackAttributePath: "/" separates segments, a segment wrapped in ' or " is a literal key,
 // and an unquoted segment that Guava Ints.tryParse accepts (ASCII digits, optional leading '-')
@@ -15,9 +12,6 @@ import org.slf4j.LoggerFactory;
 // its experiment unservable, when a quote is left unterminated or any segment key, quoted or not,
 // contains a '.' (dotted paths are not a nesting syntax; nesting is written with '/').
 public final class SwitchbackAttributePath {
-	private static final Logger log = LoggerFactory.getLogger(SwitchbackAttributePath.class);
-	private static final int MAX_DEPTH = 64;
-
 	private final List<String> keys;
 	// Parallel to keys; null where the segment is a map key.
 	private final List<Integer> indices;
@@ -59,13 +53,9 @@ public final class SwitchbackAttributePath {
 		return resolveFrom(attributes, 0);
 	}
 
-	// Walk the captured wire tree, not the audience view: decimal tokens cannot name clusters. The depth bound is on
-	// the containers the path itself walks, so unrelated deep fields do not hide a shallow key.
+	// Walk the captured wire tree, not the audience view: decimal tokens cannot name clusters. Like the Collector and
+	// javascript-sdk, with no depth limit: the capture was read from JSON text, so it has no cycles.
 	public Object resolveAttribute(final Object captured) {
-		if (keys.size() - 1 > MAX_DEPTH) {
-			log.warn("Switchback cluster path in attribute '{}' is nested deeper than {}", rootKey(), MAX_DEPTH);
-			return null;
-		}
 		return resolveFrom(captured, 1);
 	}
 

@@ -33,10 +33,15 @@ public final class JsonValues {
 
 	/** Audience literals read JSON decimals as doubles, independently of the exact form kept for publishing. */
 	public static @Nullable Object targetingValue(final @Nullable Object captured) {
-		if (containsExactDecimal(captured, new IdentityHashMap<Object, Boolean>())) {
-			return convert(captured, true);
+		try {
+			if (containsExactDecimal(captured, new IdentityHashMap<Object, Boolean>())) {
+				return convert(captured, true);
+			}
+			return captured;
+		} catch (final StackOverflowError e) {
+			// Capture can succeed with just too little stack left for this walk; reject the value as capture does.
+			throw new IllegalArgumentException("Attribute value is nested too deeply.", e);
 		}
-		return captured;
 	}
 
 	// Only follows containers whose iteration is part of their collection contract, not arbitrary Iterables.

@@ -96,21 +96,14 @@ class SwitchbackAttributePathTest {
 	}
 
 	@Test
-	void theDepthBoundIsOnThePathNotOnOtherFields() {
-		// 64 containers from the root to the value: the deepest path that resolves.
+	void pathsHaveNoDepthLimit() {
 		Object value = "Porto";
 		final StringBuilder path = new StringBuilder("geo");
-		for (int i = 0; i < 64; ++i) {
+		for (int i = 1; i <= 200; ++i) {
 			value = TestUtils.mapOf("k", value);
 			path.append("/k");
+			assertEquals("Porto", SwitchbackAttributePath.parseSupported(path.toString()).resolveAttribute(value));
 		}
-		assertEquals("Porto", SwitchbackAttributePath.parseSupported(path.toString()).resolveAttribute(value));
-		assertNull(SwitchbackAttributePath.parseSupported(path + "/k")
-				.resolveAttribute(TestUtils.mapOf("k", value)));
-
-		final SwitchbackAttributePath city = SwitchbackAttributePath.parseSupported("geo/city");
-		assertEquals("Porto", city.resolveAttribute(
-				TestUtils.mapOf("city", "Porto", "meta", TestUtils.mapOf("a", value))));
 	}
 
 	@Test

@@ -2542,6 +2542,43 @@ class ABsmartlyClientTest extends TestUtils {
 		}
 	}
 
+	public static final class Loop {
+		public Object next;
+	}
+
+	@Test
+	void cyclicAndTooDeepValuesAreRejectedByEverySetterAndBuilder() {
+		final Map<String, Object> map = new java.util.HashMap<>();
+		map.put("self", map);
+		final List<Object> list = new ArrayList<>();
+		list.add(list);
+		final Object[] array = new Object[1];
+		array[0] = array;
+		final Loop object = new Loop();
+		object.next = object;
+		final Loop throughMap = new Loop();
+		throughMap.next = Map.of("back", throughMap);
+		Object deep = "leaf";
+		for (int i = 0; i < 200_000; ++i) {
+			deep = Collections.singletonList(deep);
+		}
+		final Context context = client(FakeTransport.ok(CONTEXT_JSON)).context(SESSION);
+		for (final Object value : new Object[]{map, list, array, object, throughMap, deep}) {
+			final Map<String, Object> attributes = Map.of("bad", value);
+			final Loop wrapper = new Loop();
+			wrapper.next = value;
+			assertThrows(IllegalArgumentException.class, () -> context.setAttribute("bad", value));
+			assertThrows(IllegalArgumentException.class, () -> context.setAttributes(attributes));
+			assertThrows(IllegalArgumentException.class, () -> context.setAttributes((Object) attributes));
+			assertThrows(IllegalArgumentException.class, () -> context.setAttributes(wrapper));
+			final ContextOptions.Builder builder = ContextOptions.builder();
+			assertThrows(IllegalArgumentException.class, () -> builder.attribute("bad", value));
+			assertThrows(IllegalArgumentException.class, () -> builder.attributes(attributes));
+			assertEquals(Map.of(), builder.build().attributes());
+		}
+		assertEquals(Map.of(), context.attributes());
+	}
+
 	@Test
 	void aValueSharedBySiblingsIsNotACycle() {
 		final Map<String, Object> shared = Map.of("a", List.of("b"));
