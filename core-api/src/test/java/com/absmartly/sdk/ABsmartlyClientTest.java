@@ -2542,6 +2542,14 @@ class ABsmartlyClientTest extends TestUtils {
 		}
 	}
 
+	@Test
+	void aValueSharedBySiblingsIsNotACycle() {
+		final Map<String, Object> shared = Map.of("a", List.of("b"));
+		final Context context = client(FakeTransport.ok(CONTEXT_JSON)).context(SESSION);
+		context.setAttribute("both", Map.of("x", shared, "y", List.of(shared, shared)));
+		assertEquals(Map.of("x", shared, "y", List.of(shared, shared)), context.attribute("both"));
+	}
+
 	public static final class Extreme {
 		public BigDecimal extreme = new BigDecimal(BigInteger.ONE, Integer.MIN_VALUE);
 	}

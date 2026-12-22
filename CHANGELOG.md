@@ -3,8 +3,8 @@
 ## 2.0.0 (unreleased)
 
 A new, idiomatic API. Assignment, exposure, publish and refresh behaviour and the wire format are unchanged from 1.x,
-except for custom objects in attribute and goal values, and list and map attributes in audience conditions (see
-Breaking changes).
+except for custom objects in attribute and goal values, list and map attributes in audience conditions, and switchback
+cluster attributes with deeply nested fields (see Breaking changes).
 See [MIGRATING.md](MIGRATING.md) for every 1.x API and its 2.0 equivalent, and [SUPPORT.md](SUPPORT.md) for the 1.x
 support window.
 
