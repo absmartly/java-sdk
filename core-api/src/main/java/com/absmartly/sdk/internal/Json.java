@@ -123,6 +123,7 @@ public final class Json {
 			return value;
 		}
 		try {
+			// Before encoding: the writer would repeat everything beside the cycle until its stack or memory ran out.
 			if (!JsonValues.isAcyclic(value, new java.util.IdentityHashMap<Object, Boolean>())) {
 				throw new IllegalArgumentException("Cyclic JSON value");
 			}

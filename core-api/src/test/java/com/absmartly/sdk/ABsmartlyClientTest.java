@@ -2580,6 +2580,65 @@ class ABsmartlyClientTest extends TestUtils {
 	}
 
 	@Test
+	void aCyclicValueIsRejectedBeforeAnyOfItIsRead() {
+		final Counter counter = new Counter();
+		final Map<String, Object> cyclic = new java.util.LinkedHashMap<>();
+		cyclic.put("counter", counter);
+		cyclic.put("self", cyclic);
+		final Context context = client(FakeTransport.ok(CONTEXT_JSON)).context(SESSION);
+		assertThrows(IllegalArgumentException.class, () -> context.setAttribute("cyclic", cyclic));
+		assertEquals(0, counter.reads.get());
+	}
+
+	private static <T> T onStack(final long bytes, final java.util.concurrent.Callable<T> task) throws Exception {
+		final java.util.concurrent.FutureTask<T> result = new java.util.concurrent.FutureTask<>(task);
+		final Thread thread = new Thread(null, result, "stack-" + bytes, bytes);
+		thread.start();
+		return result.get(20, TimeUnit.SECONDS);
+	}
+
+	private static Object innermost(final Object value, final int depth) {
+		Object current = value;
+		for (int i = 0; i < depth; ++i) {
+			current = (current instanceof Map) ? ((Map<?, ?>) current).get("k") : ((List<?>) current).get(0);
+		}
+		return current;
+	}
+
+	@Test
+	void aDeepValueSetOnALargeStackIsReadAndPublishedOnASmallOne() throws Exception {
+		final int depth = 20_000;
+		final long large = 512L << 20;
+		final long small = 256L << 10;
+		for (final Object leaf : new Object[]{new BigDecimal("1.10"), "leaf"}) {
+			Object nested = leaf;
+			for (int i = 0; i < depth; ++i) {
+				nested = (i % 2 == 0) ? Collections.singletonMap("k", nested) : Collections.singletonList(nested);
+			}
+			final Object value = nested;
+			final ContextOptions options = onStack(large,
+					() -> ContextOptions.builder().units(SESSION.units()).publishDelay(SESSION.publishDelay())
+							.attribute("initial", value).build());
+			final FakeTransport transport = FakeTransport.ok(CONTEXT_JSON);
+			final Context context = client(transport).context(options);
+			onStack(large, () -> context.setAttribute("deep", value));
+
+			assertEquals(leaf, innermost(onStack(small, () -> options.attributes().get("initial")), depth));
+			assertEquals(leaf, innermost(onStack(small, () -> context.attribute("deep")), depth));
+			assertEquals(leaf, innermost(onStack(small, () -> context.attributes().get("deep")), depth));
+			onStack(small, () -> {
+				context.track("goal");
+				context.publish();
+				return null;
+			});
+			assertEquals(0, context.pendingEventCount());
+			final String json = "[{\"k\":".repeat(depth / 2) + (leaf instanceof String ? "\"leaf\"" : leaf)
+					+ "}]".repeat(depth / 2);
+			assertTrue(putBody(transport).contains("{\"name\":\"deep\",\"value\":" + json + ","));
+		}
+	}
+
+	@Test
 	void aValueSharedBySiblingsIsNotACycle() {
 		final Map<String, Object> shared = Map.of("a", List.of("b"));
 		final Context context = client(FakeTransport.ok(CONTEXT_JSON)).context(SESSION);

@@ -5,11 +5,13 @@ import java.util.Objects;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class AttributePayload {
 	public String name;
+	@JsonSerialize(using = CapturedValueSerializer.class)
 	public Object value;
 	public long setAt;
 	// Audience decimals are doubles; value retains the wire representation for publishing and switchbacks.

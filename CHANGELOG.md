@@ -4,7 +4,7 @@
 
 A new, idiomatic API. Assignment, exposure, publish and refresh behaviour and the wire format are unchanged from 1.x,
 except for custom objects in attribute and goal values, list and map attributes in audience conditions, and switchback
-`Map` and list attributes nested deeper than 64 levels (see Breaking changes).
+attributes with maps, lists or arrays nested deeper than 64 levels (see Breaking changes).
 See [MIGRATING.md](MIGRATING.md) for every 1.x API and its 2.0 equivalent, and [SUPPORT.md](SUPPORT.md) for the 1.x
 support window.
 
@@ -80,10 +80,10 @@ support window.
   inside lists and maps compared by Java type, so `1L` did not equal `1`), a `BigDecimal` `1.10` equals `1.1`, and
   `-1E-400` equals the literal `-1E-400`. A value without a JSON number form targets as what it publishes: `NaN` and
   infinite doubles as strings, a `Character` as a string. Switchback cluster keys are read from the published value.
-- **Switchback cluster paths have no depth limit**, as in the Collector and javascript-sdk. In 1.10, a `Map` or list
-  attribute nested deeper than 64 levels, on the cluster path or in any other field, had no cluster, so its units got
-  variant 0 and no exposure. Those units are now served and exposed. Paths through your own objects had no limit in
-  1.10 and are served as before.
+- **Switchback cluster paths have no depth limit**, as in the Collector and javascript-sdk. In 1.10, an
+  attribute with maps, lists or arrays nested deeper than 64 levels, on the cluster path or in any other field, had no
+  cluster, so its units got variant 0 and no exposure. Those units are now served and exposed. 1.10 did not count levels
+  inside your own objects, so those are served as before.
 - **Attributes are captured as JSON at set time**, including on the options builder. Targeting, switchback keys and
   all publishes use that capture. Mutating a supplied value has no effect until you set it again. An iterator's
   remaining elements are read once and included in every publish, starting with the first. Attribute accessors return

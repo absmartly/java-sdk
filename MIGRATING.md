@@ -6,8 +6,8 @@ behaviour. The exceptions are custom objects in attribute and goal values (see [
 objects](#units-attributes-overrides-custom-assignments)), and a list or map attribute in an audience condition, which
 now matches an equal list or object whatever its `List` or `Map` class. Audiences and assignment rules also see every
 attribute, from a `Map` or an object, as its published JSON, so a `BigDecimal` compares as a double and a `Date` as its
-epoch milliseconds. Switchback cluster paths have no depth limit: a `Map` or list attribute nested deeper than 64
-levels, which had no cluster in 1.x, is now served and exposed (see the [CHANGELOG](CHANGELOG.md)). There is no
+epoch milliseconds. Switchback cluster paths have no depth limit: an attribute with maps, lists or arrays nested deeper
+than 64 levels, which had no cluster in 1.x, is now served and exposed (see the [CHANGELOG](CHANGELOG.md)). There is no
 compatibility shim: this guide maps every 1.x API to its 2.0 form.
 
 **Requirements.** Java 11 or later (1.x: Java 8, or Java 6 with `core-api-java6`). Android: API 24+ with core library
