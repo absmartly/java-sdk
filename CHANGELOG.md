@@ -80,7 +80,8 @@ support window.
   inside lists and maps compared by Java type, so `1L` did not equal `1`), a `BigDecimal` `1.10` equals `1.1`, and
   `-1E-400` equals the literal `-1E-400`. A value without a JSON number form targets as what it publishes: `NaN` and
   infinite doubles as strings, a `Character` as a string. Switchback cluster keys are read from the published value.
-
+- A switchback cluster key is found however deeply the attribute's other fields are nested. The limit of 64 levels now
+  applies to the cluster path itself; in 1.10, a `Map` or list with any field nested deeper had no cluster.
 - **Attributes are captured as JSON at set time**, including on the options builder. Targeting, switchback keys and
   all publishes use that capture. Mutating a supplied value has no effect until you set it again. An iterator's
   remaining elements are read once and included in every publish, starting with the first. Attribute accessors return

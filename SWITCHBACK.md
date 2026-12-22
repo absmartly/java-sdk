@@ -157,6 +157,8 @@ Paths follow the Collector's `SwitchbackAttributePath`:
   `SwitchbackAttributePath` rejects any parsed segment key that contains `.`, so `geo.city`,
   `'geo.city'` and `"geo.city"` are alike unreadable. Dotted paths are not a nesting syntax.
 - An unterminated quote is malformed.
+- A path that goes more than 64 levels into the attribute's value finds no cluster. Only the path counts: other fields
+  of the value can be nested deeper.
 
 The paths are pinned by `core-api/src/test/resources/switchback/attribute-path-cases.json`, a
 byte-identical copy of absmartly/abs `collector/src/test/resources/switchback/attribute-path-cases.json`

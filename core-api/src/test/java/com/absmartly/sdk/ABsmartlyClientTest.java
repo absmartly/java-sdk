@@ -2542,6 +2542,30 @@ class ABsmartlyClientTest extends TestUtils {
 		}
 	}
 
+	public static final class Extreme {
+		public BigDecimal extreme = new BigDecimal(BigInteger.ONE, Integer.MIN_VALUE);
+	}
+
+	// JDK 11 writes these decimals but cannot parse the text back.
+	@Test
+	void theLargestDecimalExponentsAreCapturedOnEveryJdk() {
+		final BigDecimal extreme = new BigDecimal(BigInteger.ONE, Integer.MIN_VALUE);
+		final BigDecimal digits = new BigDecimal(BigInteger.valueOf(-123), Integer.MIN_VALUE);
+		final FakeTransport transport = FakeTransport.ok(CONTEXT_JSON);
+		try (Context context = client(transport).context(SESSION)) {
+			context.setAttribute("extreme", extreme);
+			context.setAttribute("digits", List.of(digits));
+			context.setAttributes(new Extreme());
+			assertEquals(extreme, context.attribute("extreme"));
+			assertEquals(List.of(digits), context.attribute("digits"));
+			context.track("goal");
+			context.publish();
+		}
+		final String body = putBody(transport);
+		assertTrue(body.contains("{\"name\":\"extreme\",\"value\":1E+2147483648,"), body);
+		assertTrue(body.contains("{\"name\":\"digits\",\"value\":[-1.23E+2147483650],"), body);
+	}
+
 	public static final class Price {
 		public java.math.BigDecimal price = new java.math.BigDecimal("19.90");
 		public List<java.math.BigDecimal> parts = List.of(new java.math.BigDecimal("1.10"));

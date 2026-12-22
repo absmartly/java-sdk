@@ -96,20 +96,21 @@ class SwitchbackAttributePathTest {
 	}
 
 	@Test
-	void capturedTreeStillHasASwitchbackDepthBound() {
-		final SwitchbackAttributePath path = SwitchbackAttributePath.parseSupported("geo/city");
-
-		// 65 nested maps: one past the depth bound.
-		Map<String, Object> deep = TestUtils.mapOf("leaf", "x");
+	void theDepthBoundIsOnThePathNotOnOtherFields() {
+		// 64 containers from the root to the value: the deepest path that resolves.
+		Object value = "Porto";
+		final StringBuilder path = new StringBuilder("geo");
 		for (int i = 0; i < 64; ++i) {
-			deep = TestUtils.mapOf("city", "Porto", "next", deep);
+			value = TestUtils.mapOf("k", value);
+			path.append("/k");
 		}
-		assertNull(path.resolveAttribute(deep));
-		assertEquals("Porto", path.resolveAttribute(deep.get("next")));
+		assertEquals("Porto", SwitchbackAttributePath.parseSupported(path.toString()).resolveAttribute(value));
+		assertNull(SwitchbackAttributePath.parseSupported(path + "/k")
+				.resolveAttribute(TestUtils.mapOf("k", value)));
 
-		// A value reached twice through siblings is not a cycle.
-		final Map<String, Object> shared = TestUtils.mapOf("a", "b");
-		assertEquals("Porto", path.resolveAttribute(TestUtils.mapOf("city", "Porto", "x", shared, "y", shared)));
+		final SwitchbackAttributePath city = SwitchbackAttributePath.parseSupported("geo/city");
+		assertEquals("Porto", city.resolveAttribute(
+				TestUtils.mapOf("city", "Porto", "meta", TestUtils.mapOf("a", value))));
 	}
 
 	@Test

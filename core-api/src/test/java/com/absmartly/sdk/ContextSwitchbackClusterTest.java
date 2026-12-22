@@ -273,6 +273,34 @@ class ContextSwitchbackClusterTest {
 		assertEquals(0, missing.pendingEventCount());
 	}
 
+	public static final class Geo {
+		public final String city = "Porto";
+		public final Object meta;
+
+		Geo(final Object meta) {
+			this.meta = meta;
+		}
+	}
+
+	@Test
+	void deepSiblingFieldsDoNotSuppressAShallowClusterKey() {
+		for (final int depth : new int[]{63, 64, 200}) {
+			Object meta = "leaf";
+			for (int i = 0; i < depth; ++i) {
+				meta = TestUtils.mapOf("next", meta);
+			}
+			for (final Object geo : new Object[]{new Geo(meta), TestUtils.mapOf("city", "Porto", "meta", meta)}) {
+				clock.now = ANCHOR;
+				final Context context = createContext(dataOf(attributeSwitchback("geo/city")));
+				context.setAttribute("geo", geo);
+				assertArrayEquals(expectedSchedule("Porto"), peekSchedule(context), "depth " + depth);
+				clock.now = ANCHOR + 10;
+				assertEquals(expected("Porto", 0), context.treatment("exp_sb"), "depth " + depth);
+				assertEquals(1, context.pendingEventCount(), "depth " + depth);
+			}
+		}
+	}
+
 	public static final class Info {
 		public Map<String, Object> info = TestUtils.mapOf("cluster", new BigDecimal("1E+400"));
 	}

@@ -192,7 +192,17 @@ public final class Json {
 		private static final long serialVersionUID = 1L;
 
 		ExactDecimal(final String text) {
-			super(text);
+			this(text, Math.max(text.indexOf('E'), text.indexOf('e')));
+		}
+
+		private ExactDecimal(final String text, final int e) {
+			this(text, new java.math.BigDecimal((e < 0) ? text : text.substring(0, e)),
+					(e < 0) ? 0 : Long.parseLong(text.substring(e + 1)));
+		}
+
+		// Not super(text): JDK 11 cannot parse 1E+2147483648, though a BigDecimal can hold it and writes that text.
+		private ExactDecimal(final String text, final java.math.BigDecimal mantissa, final long exponent) {
+			super(mantissa.unscaledValue(), Math.toIntExact(mantissa.scale() - exponent));
 			text_ = text;
 		}
 

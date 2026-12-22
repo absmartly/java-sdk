@@ -69,7 +69,8 @@ public final class JsonValues {
 			if (forTargeting) {
 				return Double.parseDouble(value.toString());
 			}
-			return new java.math.BigDecimal(value.toString());
+			final java.math.BigDecimal decimal = (java.math.BigDecimal) value;
+			return new java.math.BigDecimal(decimal.unscaledValue(), decimal.scale());
 		}
 		if (value instanceof Map) {
 			final Map<Object, @Nullable Object> result = new LinkedHashMap<Object, @Nullable Object>();

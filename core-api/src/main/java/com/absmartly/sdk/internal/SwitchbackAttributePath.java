@@ -59,34 +59,14 @@ public final class SwitchbackAttributePath {
 		return resolveFrom(attributes, 0);
 	}
 
-	// Walk the captured wire tree, not the audience view: decimal tokens cannot name clusters.
+	// Walk the captured wire tree, not the audience view: decimal tokens cannot name clusters. The depth bound is on
+	// the containers the path itself walks, so unrelated deep fields do not hide a shallow key.
 	public Object resolveAttribute(final Object captured) {
-		if (!withinDepth(captured, 0)) {
-			log.warn("Switchback cluster attribute '{}' is nested deeper than {}", rootKey(), MAX_DEPTH);
+		if (keys.size() - 1 > MAX_DEPTH) {
+			log.warn("Switchback cluster path in attribute '{}' is nested deeper than {}", rootKey(), MAX_DEPTH);
 			return null;
 		}
 		return resolveFrom(captured, 1);
-	}
-
-	// The capture already rejected cycles. Keep the switchback depth bound independently of targeting.
-	private static boolean withinDepth(final Object value, final int depth) {
-		final Iterable<?> children;
-		if (value instanceof Map) {
-			children = ((Map<?, ?>) value).values();
-		} else if (value instanceof List) {
-			children = (List<?>) value;
-		} else {
-			return true;
-		}
-		if (depth >= MAX_DEPTH) {
-			return false;
-		}
-		for (final Object child : children) {
-			if (!withinDepth(child, depth + 1)) {
-				return false;
-			}
-		}
-		return true;
 	}
 
 	private Object resolveFrom(final Object root, final int first) {

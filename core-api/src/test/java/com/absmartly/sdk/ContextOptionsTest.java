@@ -99,4 +99,18 @@ class ContextOptionsTest extends TestUtils {
 		final ContextEventLogger logger = (context, type, data) -> {};
 		assertSame(logger, TestContextConfig.create().setEventLogger(logger).getEventLogger());
 	}
+
+	@Test
+	void attributeRejectsAnUnencodableValueWhenSet() {
+		final ContextOptions.Builder builder = ContextOptions.builder().attribute("plan", "pro");
+		assertThrows(IllegalArgumentException.class, () -> builder.attribute("bad", new Object()));
+		assertEquals(mapOf("plan", "pro"), builder.build().attributes());
+	}
+
+	@Test
+	void attributesRejectsAnUnencodableValueWhenSet() {
+		final ContextOptions.Builder builder = ContextOptions.builder().attribute("plan", "pro");
+		assertThrows(IllegalArgumentException.class, () -> builder.attributes(mapOf("bad", new Object())));
+		assertEquals(mapOf("plan", "pro"), builder.build().attributes());
+	}
 }
