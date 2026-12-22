@@ -1440,14 +1440,14 @@ class ABsmartlyClientTest extends TestUtils {
 	}
 
 	@Test
-	void slowStreamSubscriberLosesOverflowWithoutBlocking() throws InterruptedException {
+	void slowStreamSubscriberLosesOverflowWithoutBlocking() throws Exception {
 		final EventStream stream = new EventStream(Runnable::run);
 		final List<ContextEvent> received = Collections.synchronizedList(new ArrayList<>());
-		final Flow.Subscription[] holder = new Flow.Subscription[1];
+		final CompletableFuture<Flow.Subscription> subscribed = new CompletableFuture<>();
 		stream.subscribe(new Flow.Subscriber<ContextEvent>() {
 			@Override
 			public void onSubscribe(final Flow.Subscription subscription) {
-				holder[0] = subscription;
+				subscribed.complete(subscription);
 			}
 
 			@Override
@@ -1467,7 +1467,7 @@ class ABsmartlyClientTest extends TestUtils {
 		for (int i = 0; i < total; ++i) {
 			stream.submit(new com.absmartly.sdk.event.CloseEvent(context, i));
 		}
-		holder[0].request(Long.MAX_VALUE);
+		subscribed.get(5, TimeUnit.SECONDS).request(Long.MAX_VALUE);
 		awaitSize(received, Flow.defaultBufferSize());
 		Thread.sleep(50);
 		assertTrue(received.size() < total, "events beyond the buffer are dropped, not queued");
