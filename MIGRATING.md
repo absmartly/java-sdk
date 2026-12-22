@@ -17,7 +17,13 @@ desugaring and your own `Transport` (or use kotlin-sdk/android-sdk). `core-api-j
 **Dependencies.** Update `com.absmartly.sdk:core-api` to `2.0.0`. It no longer brings Apache HttpClient, Jackson,
 jsr305 or findbugs-annotations onto your classpath (Jackson is shaded inside the jar). If your code used any of them
 through the SDK's transitive dependencies, declare them yourself. SLF4J moves to 2.x (`slf4j-api` 2.0); use an SLF4J 2
-provider (logback 1.3+, log4j-slf4j2-impl, slf4j-simple 2).
+provider (logback 1.3+, log4j-slf4j2-impl, slf4j-simple 2). `org.jspecify:jspecify` (annotations only) is a new
+dependency.
+
+**Gradle.** 2.0.0 is published without Gradle module metadata (the `.module` file 1.x had), so Gradle resolves it from
+the POM. The usual `implementation 'com.absmartly.sdk:core-api:2.0.0'` works as before, with two differences: Gradle
+does not reject a project that targets a Java version below 11, which then fails at run time, and the `core-api-brotli`
+capability no longer exists. If your build requested it, add `org.brotli:dec` instead.
 
 **R8/ProGuard (Android).** The jar carries its own consumer rules (`META-INF/proguard/absmartly-core-api.pro`), which
 R8 (the Android Gradle plugin) applies automatically; with standalone ProGuard, `-include` that file. Remove any 1.x
