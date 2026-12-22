@@ -1,5 +1,6 @@
 package com.absmartly.r8check;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -12,7 +13,10 @@ import com.absmartly.sdk.ContextOptions;
 import com.absmartly.sdk.ContextState;
 import com.absmartly.sdk.Transport;
 
-/** Exercises what the consumer rules must keep: decoding (with an unknown field), typed reads, Kotlin defaults. */
+/**
+ * Exercises what the consumer rules must keep: decoding (with an unknown field), typed reads, Kotlin defaults and
+ * publishing an attribute.
+ */
 public final class Probe {
 	public static final class Banner {
 		public String color;
@@ -38,8 +42,15 @@ public final class Probe {
 			109, 101, 110, 116, 115, 34, 58, 91, 93, 125, 3};
 
 	public static void main(final String[] args) {
-		final Transport transport = request -> CompletableFuture.completedFuture(new Transport.Response(200, "OK",
-				"GET".equals(request.method()) ? JSON.getBytes(StandardCharsets.UTF_8) : new byte[0]));
+		final StringBuilder published = new StringBuilder();
+		final Transport transport = request -> {
+			final boolean get = "GET".equals(request.method());
+			if (!get) {
+				published.append(new String(request.body(), StandardCharsets.UTF_8));
+			}
+			return CompletableFuture.completedFuture(new Transport.Response(200, "OK",
+					get ? JSON.getBytes(StandardCharsets.UTF_8) : new byte[0]));
+		};
 		try (ABsmartlyClient client = ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k")
 				.application("a").environment("e").transport(transport).build();
 				Context context = client.context(ContextOptions.builder().unit("session_id", "u1").build())) {
@@ -55,7 +66,11 @@ public final class Probe {
 			check((banner.slots != null) && "top".equals(banner.slots.get(0).name), "generic field mapping");
 			check(java.util.Set.of("x").equals(context.variable("items",
 					kotlin.collections.SetsKt.<String> emptySet())), "Kotlin emptySet default");
+			context.setAttribute("prices", List.of(Map.of("eur", new BigDecimal("1.10"))));
 			context.track("goal");
+			context.publish();
+			check(published.toString().contains("{\"name\":\"prices\",\"value\":[{\"eur\":1.10}],"),
+					"published attribute");
 		}
 		final com.absmartly.sdk.internal.ContentEncodings encodings = com.absmartly.sdk.internal.ContentEncodings.get();
 		check("gzip, br".equals(encodings.acceptEncoding()), "brotli decoder found");

@@ -58,8 +58,8 @@ public final class JsonValues {
 		return true;
 	}
 
-	// Exact decimals only occur in acyclic trees captured by the SDK. Not recursive: a value can be read on a thread with
-	// a smaller stack than the one that set it.
+	// Exact decimals only occur in acyclic trees captured by the SDK. Not recursive: a value can be read on a thread
+	// with a smaller stack than the one that set it.
 	private static @Nullable Object convert(final @Nullable Object value, final boolean forTargeting) {
 		// Containers still to fill: the source, then its copy.
 		final ArrayDeque<Object> pending = new ArrayDeque<Object>();
