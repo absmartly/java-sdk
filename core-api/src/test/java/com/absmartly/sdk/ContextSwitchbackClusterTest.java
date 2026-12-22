@@ -309,7 +309,6 @@ class ContextSwitchbackClusterTest {
 		}
 	}
 
-	// 1.x served the object path only: its cycle guard also hid Map and list values nested deeper than 64.
 	@Test
 	void aSixtyFiveStepPathServesAndExposes() {
 		final String keys = "geo" + "/k".repeat(65);

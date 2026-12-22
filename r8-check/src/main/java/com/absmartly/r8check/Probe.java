@@ -3,9 +3,12 @@ package com.absmartly.r8check;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.absmartly.sdk.ABsmartlyClient;
 import com.absmartly.sdk.Context;
@@ -15,7 +18,7 @@ import com.absmartly.sdk.Transport;
 
 /**
  * Exercises what the consumer rules must keep: decoding (with an unknown field), typed reads, Kotlin defaults and
- * publishing an attribute.
+ * publishing an attribute with the SDK's own serializer rather than Jackson's default.
  */
 public final class Probe {
 	public static final class Banner {
@@ -41,7 +44,7 @@ public final class Probe {
 	private static final byte[] JSON_BR = new byte[]{(byte) 139, 8, (byte) 128, 123, 34, 101, 120, 112, 101, 114, 105,
 			109, 101, 110, 116, 115, 34, 58, 91, 93, 125, 3};
 
-	public static void main(final String[] args) {
+	public static void main(final String[] args) throws InterruptedException {
 		final StringBuilder published = new StringBuilder();
 		final Transport transport = request -> {
 			final boolean get = "GET".equals(request.method());
@@ -71,6 +74,7 @@ public final class Probe {
 			context.publish();
 			check(published.toString().contains("{\"name\":\"prices\",\"value\":[{\"eur\":1.10}],"),
 					"published attribute");
+			publishDeepAttribute(client, published);
 		}
 		final com.absmartly.sdk.internal.ContentEncodings encodings = com.absmartly.sdk.internal.ContentEncodings.get();
 		check("gzip, br".equals(encodings.acceptEncoding()), "brotli decoder found");
@@ -80,6 +84,43 @@ public final class Probe {
 		ABsmartlyClient.builder().endpoint(URI.create("https://x")).apiKey("k").application("a").environment("e")
 				.build().close();
 		System.out.println("R8 probe OK");
+	}
+
+	// Jackson's default serializer recurses, so it cannot write this value on the small stack.
+	private static void publishDeepAttribute(final ABsmartlyClient client, final StringBuilder published)
+			throws InterruptedException {
+		final int depth = 20_000;
+		Object nested = "leaf";
+		for (int i = 0; i < depth; ++i) {
+			nested = (i % 2 == 0) ? Collections.singletonMap("k", nested) : Collections.singletonList(nested);
+		}
+		final Object deep = nested;
+		final String json = "[{\"k\":".repeat(depth / 2) + "\"leaf\"" + "}]".repeat(depth / 2);
+		final ContextOptions options = ContextOptions.builder().unit("session_id", "u1")
+				.publishDelay(Duration.ofMillis(-1)).build();
+
+		final Context context = client.context(options);
+		onStack(512L << 20, "set a deep attribute", () -> context.setAttribute("deep", deep));
+		context.track("goal");
+		published.setLength(0);
+		onStack(256L << 10, "publish a deep attribute", context::publish);
+		check(published.toString().contains("{\"name\":\"deep\",\"value\":" + json + ","), "deep attribute");
+	}
+
+	private static void onStack(final long bytes, final String what, final Runnable task) throws InterruptedException {
+		final AtomicReference<Throwable> failure = new AtomicReference<>();
+		final Thread thread = new Thread(null, () -> {
+			try {
+				task.run();
+			} catch (final Throwable e) {
+				failure.set(e);
+			}
+		}, what, bytes);
+		thread.start();
+		thread.join();
+		if (failure.get() != null) {
+			throw new AssertionError("R8 probe failed: " + what, failure.get());
+		}
 	}
 
 	private static void check(final boolean ok, final String what) {
