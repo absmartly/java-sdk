@@ -467,7 +467,8 @@ the client accepts requests up to 10 MiB. The SDK keeps the whole snapshot pendi
 
 With the built-in publisher, concurrent calls share one follow-up request sequence for new events.
 If the initial context load fails, a publish already in progress and its previously requested follow-up can
-finish. Events tracked after the load failure still count as pending until a flush, but never reach the collector.
+finish. A publish-error callback can request a retry of earlier events. Events tracked after the load failure
+still count as pending until a flush, but never reach the collector.
 If a timer fires during a publish that fails, new events get one more automatic attempt after the publish delay.
 The default HTTP client uses a 30-second response timeout for PUT requests.
 Close waits for an active publish. If it fails, close also fails and leaves the

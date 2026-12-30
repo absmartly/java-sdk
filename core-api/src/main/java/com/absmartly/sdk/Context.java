@@ -984,7 +984,8 @@ public class Context implements Closeable {
 		final boolean goalsFirst;
 		eventLock_.lock();
 		try {
-			if (failed_ && reserved == null && !scheduledPublish_) {
+			final boolean retry = publishing_ != null && inPublishCallback_.get() == ContextEventLogger.EventType.Error;
+			if (failed_ && reserved == null && !scheduledPublish_ && !retry) {
 				if (errorRetry_ != null) {
 					return callerFuture(errorRetry_);
 				}
@@ -1000,7 +1001,7 @@ public class Context implements Closeable {
 				if (scheduledPublish_ || pendingCount_.get() == 0) {
 					return callerFuture(publishing_);
 				}
-				if (inPublishCallback_.get() == ContextEventLogger.EventType.Error) {
+				if (retry) {
 					if (errorRetry_ == null) {
 						errorRetry_ = Futures.incomplete();
 					}

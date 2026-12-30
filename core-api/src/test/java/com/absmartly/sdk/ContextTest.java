@@ -39,6 +39,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
@@ -955,6 +956,50 @@ class ContextTest extends TestUtils {
 			assertFalse(requests.get(1).contains("afterFailure"));
 			assertFalse(requests.get(1).contains("failedExperiment"));
 		}
+		assertEquals(0, context.getPendingCount());
+	}
+
+	@ParameterizedTest
+	@CsvSource({"false,false", "false,true", "true,false", "true,true"})
+	void publishErrorCanRetryEarlierEventsAfterLoadFailure(boolean reserved, boolean close) throws Exception {
+		final RuntimeException loadFailure = new RuntimeException("load failed");
+		final AtomicReference<CompletableFuture<Void>> retry = new AtomicReference<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Error && data != loadFailure) {
+				if (close) {
+					context.close();
+					retry.set(context.closeAsync());
+				} else {
+					context.publish();
+					retry.set(context.publishAsync());
+				}
+			}
+		};
+		final List<String> requests = new ArrayList<>();
+		final CompletableFuture<HTTPClient.Response> first = new CompletableFuture<>();
+		final HTTPClient.Response accepted = mock(HTTPClient.Response.class);
+		final Context context = loadingContextWithDelayedPublish(requests, first, accepted);
+		context.track("first", null);
+		final CompletableFuture<Void> initial = context.publishAsync();
+		if (reserved) {
+			context.track("waiting", null);
+			context.publishAsync();
+		}
+		dataFuture.completeExceptionally(loadFailure);
+		context.waitUntilReady();
+		assertTrue(context.isFailed());
+		context.track("afterFailure", null);
+		context.getTreatment("failedExperiment");
+		first.completeExceptionally(new RuntimeException("offline"));
+		assertThrows(ExecutionException.class, () -> initial.get(5, TimeUnit.SECONDS));
+		assertNotNull(retry.get());
+		retry.get().get(5, TimeUnit.SECONDS);
+		assertEquals(close, context.isClosed());
+		assertEquals(2, requests.size());
+		assertTrue(requests.get(1).contains("first"));
+		assertEquals(reserved, requests.get(1).contains("waiting"));
+		assertFalse(requests.get(1).contains("afterFailure"));
+		assertFalse(requests.get(1).contains("failedExperiment"));
 		assertEquals(0, context.getPendingCount());
 	}
 
