@@ -6,10 +6,12 @@ import java.util.AbstractMap;
 import java.util.Map;
 import java.util.Set;
 
-import com.fasterxml.jackson.annotation.JsonRawValue;
-import com.fasterxml.jackson.annotation.JsonValue;
+import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectWriter;
+import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.module.SimpleModule;
 
 import com.absmartly.sdk.java.nio.charset.StandardCharsets;
 import com.absmartly.sdk.json.GoalAchievement;
@@ -23,6 +25,18 @@ public final class PublishSizeLimit extends RuntimeException {
 
 	public static int bytes(boolean singleton) {
 		return (singleton ? 10 : 9) * 1024 * 1024;
+	}
+
+	public static ObjectMapper mapper() {
+		final SimpleModule module = new SimpleModule();
+		module.addSerializer(GoalProperties.class, new JsonSerializer<GoalProperties>() {
+			@Override
+			public void serialize(GoalProperties value, JsonGenerator generator, SerializerProvider provider)
+					throws IOException {
+				generator.writeRawValue(value.json());
+			}
+		});
+		return new ObjectMapper().registerModule(module);
 	}
 
 	public static void prepare(GoalAchievement[] goals) {
@@ -73,9 +87,7 @@ public final class PublishSizeLimit extends RuntimeException {
 			return source.put(key, value);
 		}
 
-		@JsonValue
-		@JsonRawValue
-		public String json() throws IOException {
+		private String json() throws IOException {
 			if (oversized) {
 				throw new PublishSizeLimit();
 			}
@@ -114,13 +126,8 @@ public final class PublishSizeLimit extends RuntimeException {
 			writer.writeValue(output, payload);
 			return output.toByteArray();
 		} catch (IOException error) {
-			Throwable cause = error.getCause();
-			if (cause instanceof IllegalArgumentException
-					&& cause.getCause() instanceof java.lang.reflect.InvocationTargetException) {
-				cause = cause.getCause().getCause();
-			}
-			if (cause instanceof PublishSizeLimit) {
-				throw (PublishSizeLimit) cause;
+			if (error.getCause() instanceof PublishSizeLimit) {
+				throw (PublishSizeLimit) error.getCause();
 			}
 			throw error;
 		}

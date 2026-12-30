@@ -742,7 +742,9 @@ class ContextTest extends TestUtils {
 		};
 		final Context context = createReadyContext();
 		context.track("goal", null);
-		final CompletableFuture<Void> timer = CompletableFuture.runAsync(timers.remove());
+		final java.util.concurrent.FutureTask<Void> timer = new java.util.concurrent.FutureTask<>(timers.remove(),
+				null);
+		new Thread(timer).start();
 		try {
 			retryStarted.get(5, TimeUnit.SECONDS);
 			timer.get(5, TimeUnit.SECONDS);

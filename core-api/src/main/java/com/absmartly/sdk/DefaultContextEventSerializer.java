@@ -21,7 +21,7 @@ public class DefaultContextEventSerializer implements ContextEventSerializer {
 	}
 
 	DefaultContextEventSerializer(boolean bounded) {
-		this.writer_ = new ObjectMapper().writerFor(PublishEvent.class);
+		this.writer_ = (bounded ? PublishSizeLimit.mapper() : new ObjectMapper()).writerFor(PublishEvent.class);
 		this.bounded_ = bounded;
 	}
 
