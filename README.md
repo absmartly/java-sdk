@@ -307,10 +307,18 @@ If the collector replies with HTTP 413, the SDK tries smaller batches. It keeps 
 on its own pending, reports a failed publish and lets other events through. The next publish tries the remaining events,
 including new arrivals, before previously rejected single events. This can change delivery order.
 Two consecutive single-event 413 responses stop that publish attempt. After the first remote 413 the SDK
-makes at most 32 more batch attempts per publish. If any events remain, the publish fails and you can retry.
+makes at most 32 more batch attempts per publish. If any events remain, the publish fails. Several publishes
+may be needed to reach all deliverable events. Interrupted retries resume with the remaining deferred events.
 
-With the built-in publisher, close waits for an active publish. If it fails, close also fails and leaves the
-context open for another attempt.
+With the built-in publisher, concurrent calls share one follow-up request sequence for new events.
+If a timer fires during a publish that fails, new events get one more automatic attempt after the publish delay.
+The default JDK transport limits each PUT attempt to 30 seconds. Set `requestTimeout` to override it.
+Close waits for an active publish. If it fails, close also fails and leaves the
+context open for another attempt. Calling `publish()` from a publish or publish-error listener starts
+the operation without waiting on the listener itself. Use the async form to observe completion.
+
+Inside a publish or publish-error callback, do not block on a publish or close future. It may need
+that callback to return before it can complete.
 
 Each accepted request emits its own publish event. If a later request fails, only rejected and unsent events
 return to the queue ahead of newly tracked events. Retry by publishing again. A timeout after the collector
