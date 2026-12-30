@@ -33,9 +33,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 
@@ -117,6 +121,11 @@ class ContextTest extends TestUtils {
 	TestJson.Deserializer deser = new TestJson.Deserializer();
 	Clock clock = Clock.fixed(1_620_000_000_000L);
 
+	@AfterEach
+	void releaseMocks() {
+		Mockito.framework().clearInlineMocks();
+	}
+
 	@BeforeEach
 	void setUp() {
 		final byte[] bytes = getResourceBytes("context.json");
@@ -177,6 +186,972 @@ class ContextTest extends TestUtils {
 		return TestContexts.create(clock, config, scheduler, CompletableFuture.completedFuture(data), dataProvider,
 				eventHandler,
 				eventLogger, variableParser, audienceMatcher);
+	}
+
+	@Test
+	void closeRequestedByTransportWaitsForLaterBatches() throws Exception {
+		final AtomicReference<Context> active = new AtomicReference<>();
+		final AtomicReference<CompletableFuture<Void>> closing = new AtomicReference<>();
+		final List<String> requests = new ArrayList<>();
+		eventHandler = new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
+			requests.add(new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
+			if (requests.size() == 1) {
+				closing.set(active.get().closeAsync());
+			} else if (requests.size() == 2) {
+				return failedFuture(new RuntimeException("offline"));
+			}
+			return CompletableFuture.completedFuture(new Transport.Response(200, "OK", null));
+		}, Runnable::run);
+		final Context context = createReadyContext();
+		active.set(context);
+		for (int i = 0; i < 3001; i++) {
+			context.track("goal" + i, null);
+		}
+		final CompletableFuture<Void> sent = context.publishAsync();
+		assertThrows(ExecutionException.class, () -> sent.get(5, TimeUnit.SECONDS));
+		assertThrows(ExecutionException.class, () -> closing.get().get(5, TimeUnit.SECONDS));
+		assertFalse(context.isClosed());
+		assertEquals(1, context.pendingEventCount());
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertTrue(context.isClosed());
+		assertEquals(0, context.pendingEventCount());
+		assertEquals(3, requests.size());
+		assertTrue(requests.get(2).contains("goal3000"));
+		assertFalse(requests.get(2).contains("goal2999"));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void replacingHandlerArraysCannotLoseARejectedSnapshot(boolean replaceGoals) throws Exception {
+		final RuntimeException offline = new RuntimeException("offline");
+		final List<String> requests = new ArrayList<>();
+		final ContextEventHandler delegate = recordingHandler(requests, 200);
+		final List<PublishPayload> attempts = new ArrayList<>();
+		eventHandler = (context, event) -> {
+			attempts.add(event);
+			if (attempts.size() == 1) {
+				if (replaceGoals) {
+					event.goals = new GoalAchievement[0];
+				} else {
+					event.exposures = new ExposurePayload[0];
+				}
+				return failedFuture(offline);
+			}
+			return delegate.publish(context, event);
+		};
+		final Context context = createReadyContext();
+		context.treatment("exp_test_ab");
+		context.track("cart", null);
+		final CompletableFuture<Void> failed = context.publishAsync();
+		assertSame(offline, assertThrows(ExecutionException.class, () -> failed.get(5, TimeUnit.SECONDS)).getCause());
+		assertEquals(2, context.pendingEventCount());
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(0, context.pendingEventCount());
+		assertEquals(2, attempts.size());
+		assertEquals(1, requests.size());
+		assertTrue(requests.get(0).contains("\"name\":\"cart\""));
+		assertTrue(requests.get(0).contains("\"name\":\"exp_test_ab\""));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void splitAttributesSurviveConsumptionAndLoggerRedaction(boolean iterator) throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, 200, 401, 200);
+		final List<Object> observed = new ArrayList<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Publish) {
+				final PublishPayload part = (PublishPayload) data;
+				final AttributePayload attr = part.attributes[0];
+				observed.add(attr.value);
+				if (observed.size() == 1) {
+					part.units[0].uid = "REDACTED";
+					attr.value = "REDACTED";
+				}
+			}
+		};
+		final Context context = createReadyContext();
+		context.setAttribute("items", iterator ? Arrays.asList("sku1").iterator() : mapOf("region", "west"));
+		for (int i = 0; i < 3001; i++) {
+			context.track("goal" + i, null);
+		}
+		assertThrows(ExecutionException.class, () -> context.publishAsync().get(10, TimeUnit.SECONDS));
+		assertEquals(1, context.pendingEventCount());
+		context.closeAsync().get(10, TimeUnit.SECONDS);
+		assertEquals(0, context.pendingEventCount());
+		assertEquals(3, requests.size());
+		assertEquals(2, observed.size());
+		for (String body : requests) {
+			assertTrue(body.contains(iterator ? "\"value\":[\"sku1\"]" : "\"value\":{\"region\":\"west\"}"));
+			assertFalse(body.contains("REDACTED"));
+		}
+		assertTrue(requests.get(2).contains("\"name\":\"goal3000\""));
+		assertFalse(requests.get(2).contains("\"name\":\"goal2999\""));
+		if (!iterator) {
+			assertThrows(UnsupportedOperationException.class, () -> ((Map<?, ?>) observed.get(0)).clear());
+			assertEquals(mapOf("region", "west"), observed.get(1));
+			assertEquals(mapOf("region", "west"), context.attribute("items"));
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void defaultEncodingPreservesCartOnLocalAndRemoteSplits(boolean local) throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, local ? 200 : 413, 200, 200);
+		final Context context = createReadyContext();
+		context.track("cart", mapOf("items", Arrays.asList("sku1").iterator()));
+		final char[] padding = new char[local ? 9 * 1024 * 1024 : 0];
+		Arrays.fill(padding, 'a');
+		context.track("padding", mapOf("value", new String(padding)));
+		context.publishAsync().get(10, TimeUnit.SECONDS);
+		assertEquals(local ? 2 : 3, requests.size());
+		assertTrue(requests.get(requests.size() - 2).contains("\"items\":[\"sku1\"]"));
+		assertTrue(requests.get(requests.size() - 1).contains("\"name\":\"padding\""));
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	private ContextEventHandler recordingHandler(List<String> requests, int... statuses) {
+		return new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
+			final int status = statuses[requests.size()];
+			requests.add(new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
+			return CompletableFuture.completedFuture(new Transport.Response(status, "response", null));
+		}, Runnable::run);
+	}
+
+	@Test
+	void forwardingRetryUsesReplacementOfReadOnlyGoalProperties() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		final ContextEventHandler delegate = recordingHandler(requests, 413, 200);
+		eventHandler = (context, event) -> {
+			if (requests.isEmpty()) {
+				assertThrows(UnsupportedOperationException.class,
+						() -> event.goals[0].properties.put("items", "blocked"));
+				event.goals[0].properties = mapOf("items", "corrected");
+			}
+			return delegate.publish(context, event);
+		};
+		final Context context = createReadyContext();
+		context.track("cart", mapOf("items", Arrays.asList("sku1")));
+		assertThrows(ExecutionException.class, () -> context.publishAsync().get(5, TimeUnit.SECONDS));
+		assertEquals(1, context.pendingEventCount());
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		assertTrue(requests.get(0).contains("\"items\":[\"sku1\"]"));
+		assertTrue(requests.get(1).contains("\"items\":\"corrected\""));
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	@Test
+	void oneShotGoalPropertiesSurviveSizeProbesAndRetries() {
+		for (boolean local : new boolean[]{false, true}) {
+			final List<String> requests = new ArrayList<>();
+			eventHandler = new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
+				requests.add(new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
+				return CompletableFuture.completedFuture(new Transport.Response(
+						requests.size() == 1 ? 413 : 200, "response", null));
+			}, Runnable::run);
+			final Context context = createReadyContext();
+			context.track("cart", mapOf("items", Arrays.asList("sku1", "sku2").iterator()));
+			final char[] padding = new char[local ? 9 * 1024 * 1024 : 0];
+			Arrays.fill(padding, 'a');
+			context.track("padding", mapOf("value", new String(padding)));
+			if (local) {
+				assertThrows(CompletionException.class, () -> context.publishAsync().join());
+			}
+			context.publish();
+			assertEquals(3, requests.size());
+			assertEquals(2, requests.stream().filter(body -> body.contains("\"items\":[\"sku1\",\"sku2\"]")).count());
+		}
+	}
+
+	@Test
+	void oversizedIteratorCannotBecomeAnEmptySuccessfulRetry() {
+		final Context context = createReadyContext();
+		final char[] padding = new char[10 * 1024 * 1024];
+		Arrays.fill(padding, 'a');
+		context.track("huge", mapOf("items", Collections.singletonList(new String(padding)).iterator()));
+		for (int i = 0; i < 2; i++) {
+			final CompletionException failure = assertThrows(CompletionException.class,
+					() -> context.publishAsync().join());
+			assertEquals("Publish request exceeds the collector body limit", failure.getCause().getMessage());
+			assertEquals(1, context.pendingEventCount());
+		}
+		verify(eventHandler, Mockito.never()).publish(any(), any());
+	}
+
+	@Test
+	void closeFromPublishObserverDoesNotWaitOnItself() throws Exception {
+		eventHandler = new Client("https://localhost/v1", "key", "app", "dev", null,
+				request -> CompletableFuture.completedFuture(new Transport.Response(200, "OK", null)),
+				Runnable::run);
+		final Context context = createReadyContext();
+		context.onEvent(event -> {
+			if (event.type() == com.absmartly.sdk.event.ContextEvent.Type.PUBLISH) {
+				context.close();
+			}
+		});
+		context.track("last", null);
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		assertTrue(context.isClosing() || context.isClosed());
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertTrue(context.isClosed());
+	}
+
+	@Test
+	void localSizeRejectionsAreBoundedAndLetLaterGoalsThroughOnRetry() {
+		final List<String> accepted = new ArrayList<>();
+		eventHandler = new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
+			accepted.add(new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
+			return CompletableFuture.completedFuture(new Transport.Response(200, "OK", null));
+		}, Runnable::run);
+		final Context context = createReadyContext();
+		final char[] padding = new char[10 * 1024 * 1024];
+		Arrays.fill(padding, 'a');
+		final String value = new String(padding);
+		context.track("large0", mapOf("items", value));
+		context.track("large1", mapOf("items", value));
+		context.track("valid", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertTrue(accepted.isEmpty());
+		assertEquals(3, context.pendingEventCount());
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertEquals(1, accepted.size());
+		assertTrue(accepted.get(0).contains("\"name\":\"valid\""));
+		assertEquals(2, context.pendingEventCount());
+	}
+
+	@Test
+	void publishBatchesRespectUnitFanOutAndRestoreOnlyUnacknowledgedEvents() {
+		final Context context = createReadyContext();
+		final List<PublishPayload> attempts = new ArrayList<>();
+		final CompletableFuture<Void> first = new CompletableFuture<>();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			attempts.add(invocation.getArgument(1));
+			if (attempts.size() == 1) {
+				return first;
+			}
+			return attempts.size() == 2 ? failedFuture(new RuntimeException("offline"))
+					: CompletableFuture.completedFuture(null);
+		});
+		context.treatment("exp_test_ab");
+		for (int i = 0; i < 3001; i++) {
+			context.track("goal" + i, null);
+		}
+		final CompletableFuture<Void> sent = context.publishAsync();
+		assertEquals(1, attempts.size());
+		assertEquals(1, attempts.get(0).exposures.length);
+		assertEquals(2999, attempts.get(0).goals.length);
+		context.track("new", null);
+		first.complete(null);
+		assertThrows(CompletionException.class, sent::join);
+		assertEquals(2, attempts.size());
+		assertEquals(3, context.pendingEventCount());
+		context.publish();
+		assertEquals(3, attempts.size());
+		assertNull(attempts.get(2).exposures);
+		assertEquals(Arrays.asList("goal2999", "goal3000", "new"),
+				Arrays.stream(attempts.get(2).goals).map(goal -> goal.name).collect(Collectors.toList()));
+		assertEquals(0, context.pendingEventCount());
+
+		context.setUnit("fourth", "4");
+		for (int i = 0; i < 3000; i++) {
+			context.track("next" + i, null);
+		}
+		context.publish();
+		assertEquals(5, attempts.size());
+		assertEquals(4, attempts.get(3).units.length);
+		assertEquals(2250, attempts.get(3).goals.length);
+		assertEquals(750, attempts.get(4).goals.length);
+		assertEquals("next2250", attempts.get(4).goals[0].name);
+	}
+
+	@Test
+	void publishBisects413AndKeepsOnlyTheRejectedSingleton() {
+		final Context context = createReadyContext();
+		final List<String> delivered = new ArrayList<>();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			if (part.goals.length > 1 || part.goals[0].name.equals("too-large")) {
+				return failedFuture(new HttpStatusException(413, "too large"));
+			}
+			delivered.add(part.goals[0].name);
+			return CompletableFuture.completedFuture(null);
+		});
+		context.track("before", null);
+		context.track("too-large", null);
+		context.track("after", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertEquals(Arrays.asList("before", "after"), delivered);
+		assertEquals(1, context.pendingEventCount());
+		verify(eventLogger, Mockito.times(2)).handleEvent(eq(context), eq(ContextEventLogger.EventType.Publish), any());
+		Mockito.doAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			delivered.add(part.goals[0].name);
+			return CompletableFuture.completedFuture(null);
+		}).when(eventHandler).publish(any(), any());
+		context.publish();
+		assertEquals(Arrays.asList("before", "after", "too-large"), delivered);
+	}
+
+	@Test
+	void publishStopsOnRepeatedSingletonRejections() {
+		final Context context = createReadyContext();
+		when(eventHandler.publish(any(), any())).thenReturn(failedFuture(new HttpStatusException(413, "too large")));
+		for (int i = 0; i < 8; i++) {
+			context.track("goal" + i, null);
+		}
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		verify(eventHandler, Mockito.times(5)).publish(any(), any());
+		assertEquals(8, context.pendingEventCount());
+	}
+
+	@Test
+	void publishResumesPastRepeatedRejectionsAcrossEventTypes() {
+		final Context context = createReadyContext();
+		final List<String> accepted = new ArrayList<>();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			if (part.exposures != null || Arrays.stream(part.goals).anyMatch(goal -> goal.name.startsWith("bad"))) {
+				return failedFuture(new HttpStatusException(413, "too large"));
+			}
+			for (GoalAchievement goal : part.goals) {
+				accepted.add(goal.name);
+			}
+			return CompletableFuture.completedFuture(null);
+		});
+		context.treatment("exp_test_ab");
+		context.track("bad", null);
+		context.track("good", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertEquals(3, context.pendingEventCount());
+		context.track("new", null);
+		assertThrows(CompletionException.class, () -> context.closeAsync().join());
+		assertFalse(context.isClosed());
+		assertEquals(Arrays.asList("good", "new"), accepted);
+		assertEquals(2, context.pendingEventCount());
+		context.track("later", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertEquals(Arrays.asList("good", "new", "later"), accepted);
+		Mockito.doAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			assertEquals(1, part.exposures.length);
+			assertEquals(1, part.goals.length);
+			assertEquals("bad", part.goals[0].name);
+			return CompletableFuture.completedFuture(null);
+		}).when(eventHandler).publish(any(), any());
+		context.close();
+		assertTrue(context.isClosed());
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	@Test
+	void publishCapsRemoteSplittingEvenIfEverySingletonIsAccepted() {
+		final Context context = createReadyContext();
+		final List<String> accepted = new ArrayList<>();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			if (part.goals.length > 1) {
+				return failedFuture(new HttpStatusException(413, "too large"));
+			}
+			accepted.add(part.goals[0].name);
+			return CompletableFuture.completedFuture(null);
+		});
+		final List<String> expected = new ArrayList<>();
+		for (int i = 0; i < 256; i++) {
+			expected.add("goal" + i);
+			context.track("goal" + i, null);
+		}
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		verify(eventHandler, Mockito.times(33)).publish(any(), any());
+		assertFalse(accepted.isEmpty());
+		assertEquals(256 - accepted.size(), context.pendingEventCount());
+		Mockito.doAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			for (GoalAchievement goal : part.goals) {
+				accepted.add(goal.name);
+			}
+			return CompletableFuture.completedFuture(null);
+		}).when(eventHandler).publish(any(), any());
+		context.close();
+		assertEquals(expected, accepted);
+	}
+
+	@Test
+	void permanentExposuresDoNotStarveARecoveredGoal() {
+		final CompletableFuture<Void> rejected = failedFuture(new HttpStatusException(413, "too large"));
+		final Context context = createReadyContext();
+		final List<String> accepted = new ArrayList<>();
+		final java.util.concurrent.atomic.AtomicBoolean recovered = new java.util.concurrent.atomic.AtomicBoolean();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			if (part.exposures != null || !recovered.get()) {
+				return rejected;
+			}
+			accepted.add(part.goals[0].name);
+			return CompletableFuture.completedFuture(null);
+		});
+		context.track("recover", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		context.treatment("exp_test_ab");
+		context.treatment("exp_test_abc");
+		assertEquals(3, context.pendingEventCount());
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		recovered.set(true);
+		for (int i = 0; i < 2; i++) {
+			assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		}
+		assertEquals(Arrays.asList("recover"), accepted);
+		assertEquals(2, context.pendingEventCount());
+	}
+
+	@Test
+	void retriesRecoveredGoalsWhileNewRejectionsKeepArriving() {
+		final CompletableFuture<Void> rejected = failedFuture(new HttpStatusException(413, "too large"));
+		final Context context = createReadyContext();
+		final List<String> accepted = new ArrayList<>();
+		final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+		final java.util.concurrent.atomic.AtomicBoolean recovered = new java.util.concurrent.atomic.AtomicBoolean();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			calls.incrementAndGet();
+			if (Arrays.stream(part.goals)
+					.anyMatch(g -> g.name.startsWith("bad") || (g.name.equals("recover") && !recovered.get()))) {
+				return rejected;
+			}
+			for (GoalAchievement goal : part.goals) {
+				accepted.add(goal.name);
+			}
+			return CompletableFuture.completedFuture(null);
+		});
+		context.track("recover", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		for (int i = 1; i <= 6; i++) {
+			recovered.set(i >= 5);
+			final int before = calls.get();
+			context.track("valid" + i, null);
+			context.track("bad-a" + i, null);
+			context.track("bad-b" + i, null);
+			assertThrows(CompletionException.class, () -> context.publishAsync().join());
+			assertTrue(calls.get() - before <= 33);
+		}
+		assertEquals(Arrays.asList("valid1", "valid2", "valid3", "valid4", "recover", "valid5", "valid6"), accepted);
+		assertEquals(12, context.pendingEventCount());
+	}
+
+	@Test
+	void reachesDeferredGoalsWhenRejectedExposuresKeepArriving() {
+		assertDeferredGoalDelivery(1);
+	}
+
+	@Test
+	void reachesDeferredGoalsWhenRetriesAlternateWithNewRejectedExposures() {
+		assertDeferredGoalDelivery(2);
+	}
+
+	private void assertDeferredGoalDelivery(int period) {
+		final CompletableFuture<Void> rejected = failedFuture(new HttpStatusException(413, "too large"));
+		final Context context = createReadyContext();
+		final List<String> accepted = new ArrayList<>();
+		final java.util.concurrent.atomic.AtomicBoolean recovered = new java.util.concurrent.atomic.AtomicBoolean();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			if (part.exposures != null || !recovered.get()
+					|| Arrays.stream(part.goals).anyMatch(g -> g.name.equals("bad"))) {
+				return rejected;
+			}
+			for (GoalAchievement goal : part.goals) {
+				accepted.add(goal.name);
+			}
+			return CompletableFuture.completedFuture(null);
+		});
+		context.track("bad", null);
+		context.track("recover", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		recovered.set(true);
+		for (int i = 0; i < 12; i++) {
+			if (i % period == 0) {
+				for (int j = 0; j < period; j++) {
+					context.treatment("experiment-" + i + "-" + j);
+				}
+			}
+			assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		}
+		assertEquals(Arrays.asList("recover"), accepted);
+		assertEquals(13, context.pendingEventCount());
+	}
+
+	@Test
+	void deliversFreshGoalsWhileNewExposuresKeepFailing() {
+		final CompletableFuture<Void> rejected = failedFuture(new HttpStatusException(413, "too large"));
+		final Context context = createReadyContext();
+		final List<String> accepted = new ArrayList<>();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			if (part.exposures != null) {
+				return rejected;
+			}
+			for (GoalAchievement goal : part.goals) {
+				accepted.add(goal.name);
+			}
+			return CompletableFuture.completedFuture(null);
+		});
+		for (int i = 0; i < 6; i++) {
+			context.treatment("first-" + i);
+			context.treatment("second-" + i);
+			context.track("goal-" + i, null);
+			assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		}
+		assertEquals(Arrays.asList("goal-0", "goal-1", "goal-2", "goal-3", "goal-4", "goal-5"), accepted);
+		assertEquals(12, context.pendingEventCount());
+	}
+
+	@Test
+	void interruptedRetriesRotateBehindFreshEvents() {
+		final CompletableFuture<Void> rejected = failedFuture(new HttpStatusException(413, "too large"));
+		final Context context = createReadyContext();
+		final List<String> accepted = new ArrayList<>();
+		final Set<String> blocked = new HashSet<>(Arrays.asList("bad0", "bad1", "bad2", "bad3"));
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			if (Arrays.stream(part.goals).anyMatch(goal -> blocked.contains(goal.name))) {
+				return rejected;
+			}
+			for (GoalAchievement goal : part.goals) {
+				accepted.add(goal.name);
+			}
+			return CompletableFuture.completedFuture(null);
+		});
+		for (int i = 0; i < 4; i++) {
+			context.track("bad" + i, null);
+			context.track("good" + i, null);
+		}
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		context.track("fresh", null);
+		blocked.remove("bad2");
+		blocked.remove("bad3");
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertEquals(Arrays.asList("good0", "good1", "good2", "good3", "fresh", "bad2", "bad3"), accepted);
+		assertEquals(2, context.pendingEventCount());
+	}
+
+	@Test
+	void publishCallbackKeepsTheOriginalFailure() {
+		final Context context = createReadyContext();
+		final RuntimeException failure = new RuntimeException("offline");
+		when(eventHandler.publish(any(), any())).thenReturn(failedFuture(failure));
+		context.track("old", null);
+		final Throwable delivered = context.publishAsync().handle((value, error) -> error).join();
+		assertSame(failure, delivered);
+	}
+
+	@Test
+	void timerReportsOnePublishErrorWithoutWaitingForTheListenerRetry() throws Exception {
+		final java.util.concurrent.BlockingQueue<Runnable> timers = new java.util.concurrent.LinkedBlockingQueue<>();
+		when(scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS))).thenAnswer(invocation -> {
+			timers.add(invocation.getArgument(0));
+			return mock(ScheduledFuture.class);
+		});
+		final java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
+		final java.util.concurrent.atomic.AtomicInteger errors = new java.util.concurrent.atomic.AtomicInteger();
+		final CompletableFuture<Void> retryStarted = new CompletableFuture<>();
+		final CompletableFuture<Transport.Response> retry = new CompletableFuture<>();
+		eventHandler = new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
+			if (requests.incrementAndGet() == 1) {
+				return failedFuture(new RuntimeException("offline"));
+			}
+			retryStarted.complete(null);
+			return retry;
+		}, Runnable::run);
+		final Context context = createReadyContext();
+		context.onEvent(event -> {
+			if (event.type() == com.absmartly.sdk.event.ContextEvent.Type.ERROR) {
+				errors.incrementAndGet();
+				context.publish();
+			}
+		});
+		context.track("goal", null);
+		final CompletableFuture<Void> timer = CompletableFuture.runAsync(timers.remove());
+		try {
+			retryStarted.get(5, TimeUnit.SECONDS);
+			timer.get(5, TimeUnit.SECONDS);
+			assertEquals(1, errors.get());
+			assertFalse(retry.isDone());
+		} finally {
+			retry.complete(new Transport.Response(200, "OK", null));
+		}
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(2, requests.get());
+		assertEquals(0, context.pendingEventCount());
+		assertTrue(timers.isEmpty());
+	}
+
+	@Test
+	void timerDuringAFailedPublishSchedulesOneFollowUp() throws Exception {
+		final java.util.concurrent.BlockingQueue<Runnable> timers = new java.util.concurrent.LinkedBlockingQueue<>();
+		when(scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS))).thenAnswer(invocation -> {
+			timers.add(invocation.getArgument(0));
+			return mock(ScheduledFuture.class);
+		});
+		final List<String> requests = new ArrayList<>();
+		final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
+		eventHandler = new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
+			requests.add(new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
+			return requests.size() == 1 ? first
+					: CompletableFuture.completedFuture(new Transport.Response(200, "OK", null));
+		}, Runnable::run);
+		final Context context = createReadyContext();
+		context.track("old", null);
+		timers.remove().run();
+		context.track("new", null);
+		timers.remove().run();
+		assertEquals(1, requests.size());
+		first.completeExceptionally(new RuntimeException("offline"));
+		final Runnable followUp = timers.poll(5, TimeUnit.SECONDS);
+		assertNotNull(followUp);
+		followUp.run();
+		assertEquals(2, requests.size());
+		assertTrue(requests.get(1).contains("old"));
+		assertTrue(requests.get(1).contains("new"));
+		assertTrue(timers.isEmpty());
+		context.close();
+	}
+
+	@Test
+	void overlappingCallersShareOneFollowUp() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
+		eventHandler = new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
+			requests.add(new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
+			return requests.size() == 1 ? first
+					: CompletableFuture.completedFuture(new Transport.Response(200, "OK", null));
+		}, Runnable::run);
+		final Context context = createReadyContext();
+		context.track("old", null);
+		final CompletableFuture<Void> initial = context.publishAsync();
+		context.track("new", null);
+		final List<CompletableFuture<Void>> calls = new ArrayList<>();
+		for (int i = 0; i < 20; i++) {
+			calls.add(context.publishAsync());
+		}
+		assertEquals(1, requests.size());
+		first.complete(new Transport.Response(200, "OK", null));
+		initial.get(5, TimeUnit.SECONDS);
+		for (CompletableFuture<Void> call : calls) {
+			call.get(5, TimeUnit.SECONDS);
+		}
+		assertEquals(2, requests.size());
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	private Context loadingContextWithDelayedPublish(List<String> requests,
+			CompletableFuture<Transport.Response> first) {
+		eventHandler = new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
+			requests.add(new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
+			return requests.size() == 1 ? first
+					: CompletableFuture.completedFuture(new Transport.Response(200, "OK", null));
+		}, Runnable::run);
+		return createContext(dataFuture);
+	}
+
+	@Test
+	void closeDrainsAReservedPublishEvenWhenLoadingFails() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
+		final Context context = loadingContextWithDelayedPublish(requests, first);
+		context.track("first", null);
+		final CompletableFuture<Void> initial = context.publishAsync();
+		context.track("waiting", null);
+		final CompletableFuture<Void> close = context.closeAsync();
+		dataFuture.completeExceptionally(new RuntimeException("load failed"));
+		context.awaitLoad();
+		assertTrue(context.isFailed());
+		first.complete(new Transport.Response(200, "OK", null));
+		initial.get(5, TimeUnit.SECONDS);
+		close.get(5, TimeUnit.SECONDS);
+		assertTrue(context.isClosed());
+		assertEquals(2, requests.size());
+		assertTrue(requests.get(1).contains("waiting"));
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void failedLoadExcludesLaterEventsFromActivePublish(boolean reserved) throws Exception {
+		final List<String> requests = new ArrayList<>();
+		final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
+		final Context context = loadingContextWithDelayedPublish(requests, first);
+		context.track("first", null);
+		final CompletableFuture<Void> initial = context.publishAsync();
+		context.track("waiting", null);
+		final CompletableFuture<Void> waiting = reserved ? context.publishAsync() : initial;
+		dataFuture.completeExceptionally(new RuntimeException("load failed"));
+		context.awaitLoad();
+		assertTrue(context.isFailed());
+		context.track("afterFailure", null);
+		context.treatment("failedExperiment");
+		assertEquals(3, context.pendingEventCount());
+		final CompletableFuture<Void> close = context.closeAsync();
+		assertFalse(close.isDone());
+		first.complete(new Transport.Response(200, "OK", null));
+		initial.get(5, TimeUnit.SECONDS);
+		waiting.get(5, TimeUnit.SECONDS);
+		close.get(5, TimeUnit.SECONDS);
+		assertTrue(context.isClosed());
+		assertEquals(reserved ? 2 : 1, requests.size());
+		if (reserved) {
+			assertTrue(requests.get(1).contains("waiting"));
+			assertFalse(requests.get(1).contains("afterFailure"));
+			assertFalse(requests.get(1).contains("failedExperiment"));
+		}
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	@ParameterizedTest
+	@CsvSource({"false,false", "false,true", "true,false", "true,true"})
+	void publishErrorCanRetryEarlierEventsAfterLoadFailure(boolean reserved, boolean close) throws Exception {
+		final RuntimeException loadFailure = new RuntimeException("load failed");
+		final AtomicReference<CompletableFuture<Void>> retry = new AtomicReference<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Error && data != loadFailure) {
+				if (close) {
+					context.close();
+					retry.set(context.closeAsync());
+				} else {
+					context.publish();
+					retry.set(context.publishAsync());
+				}
+			}
+		};
+		final List<String> requests = new ArrayList<>();
+		final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
+		final Context context = loadingContextWithDelayedPublish(requests, first);
+		context.track("first", null);
+		final CompletableFuture<Void> initial = context.publishAsync();
+		if (reserved) {
+			context.track("waiting", null);
+			context.publishAsync();
+		}
+		dataFuture.completeExceptionally(loadFailure);
+		context.awaitLoad();
+		assertTrue(context.isFailed());
+		context.track("afterFailure", null);
+		context.treatment("failedExperiment");
+		first.completeExceptionally(new RuntimeException("offline"));
+		assertThrows(ExecutionException.class, () -> initial.get(5, TimeUnit.SECONDS));
+		assertNotNull(retry.get());
+		retry.get().get(5, TimeUnit.SECONDS);
+		assertEquals(close, context.isClosed());
+		assertEquals(2, requests.size());
+		assertTrue(requests.get(1).contains("first"));
+		assertEquals(reserved, requests.get(1).contains("waiting"));
+		assertFalse(requests.get(1).contains("afterFailure"));
+		assertFalse(requests.get(1).contains("failedExperiment"));
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	@Test
+	void concurrentPublishCannotDiscardAnErrorListenersRetryAfterLoadFailure() throws Exception {
+		final RuntimeException loadFailure = new RuntimeException("load failed");
+		final CompletableFuture<Void> entered = new CompletableFuture<>();
+		final CompletableFuture<Void> resume = new CompletableFuture<>();
+		final AtomicReference<CompletableFuture<Void>> close = new AtomicReference<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Error && data != loadFailure) {
+				entered.complete(null);
+				resume.join();
+				close.set(context.closeAsync());
+			}
+		};
+		final List<String> requests = new ArrayList<>();
+		final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
+		final Context context = loadingContextWithDelayedPublish(requests, first);
+		context.track("first", null);
+		final CompletableFuture<Void> initial = context.publishAsync();
+		dataFuture.completeExceptionally(loadFailure);
+		context.awaitLoad();
+		assertTrue(context.isFailed());
+		context.track("afterFailure", null);
+		context.treatment("failedExperiment");
+		new Thread(() -> first.completeExceptionally(new RuntimeException("offline"))).start();
+		final CompletableFuture<Void> concurrent;
+		try {
+			entered.get(5, TimeUnit.SECONDS);
+			concurrent = context.publishAsync();
+			assertFalse(concurrent.isDone());
+		} finally {
+			resume.complete(null);
+		}
+		assertThrows(ExecutionException.class, () -> initial.get(5, TimeUnit.SECONDS));
+		assertThrows(ExecutionException.class, () -> concurrent.get(5, TimeUnit.SECONDS));
+		close.get().get(5, TimeUnit.SECONDS);
+		assertTrue(context.isClosed());
+		assertEquals(2, requests.size());
+		assertTrue(requests.get(1).contains("first"));
+		assertFalse(requests.get(1).contains("afterFailure"));
+		assertFalse(requests.get(1).contains("failedExperiment"));
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	@Test
+	void errorCallbacksCanRequestSuccessiveRetriesOrClose() throws Exception {
+		for (String action : Arrays.asList("publish", "close", "recovered", "offline")) {
+			final List<String> requests = new ArrayList<>();
+			final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
+			eventHandler = new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
+				requests.add(new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
+				if (requests.size() > 1 && (action.equals("offline")
+						|| (requests.size() == 2 && action.equals("recovered")))) {
+					return failedFuture(new RuntimeException("still offline"));
+				}
+				return requests.size() == 1 ? first
+						: CompletableFuture.completedFuture(new Transport.Response(200, "OK", null));
+			}, Runnable::run);
+			final List<CompletableFuture<Void>> retries = Collections.synchronizedList(new ArrayList<>());
+			final Context context = createReadyContext();
+			context.onEvent(event -> {
+				if (event.type() == com.absmartly.sdk.event.ContextEvent.Type.ERROR) {
+					if (action.equals("close")) {
+						context.close();
+						retries.add(context.closeAsync());
+					} else if (retries.size() < 2) {
+						context.publish();
+						retries.add(context.publishAsync());
+					}
+				} else if (event.type() == com.absmartly.sdk.event.ContextEvent.Type.PUBLISH
+						&& !action.equals("close")) {
+					context.publish();
+				}
+			});
+			context.track("goal", null);
+			final CompletableFuture<Void> initial = context.publishAsync();
+			first.completeExceptionally(new RuntimeException("offline"));
+			assertThrows(ExecutionException.class, () -> initial.get(5, TimeUnit.SECONDS));
+			final boolean repeated = action.equals("offline") || action.equals("recovered");
+			if (repeated) {
+				assertThrows(ExecutionException.class, () -> retries.get(0).get(5, TimeUnit.SECONDS));
+			}
+			assertEquals(repeated ? 2 : 1, retries.size());
+			final CompletableFuture<Void> last = retries.get(retries.size() - 1);
+			if (action.equals("offline")) {
+				assertThrows(ExecutionException.class, () -> last.get(5, TimeUnit.SECONDS));
+				assertEquals(1, context.pendingEventCount());
+			} else {
+				last.get(5, TimeUnit.SECONDS);
+				assertEquals(0, context.pendingEventCount());
+				assertEquals(action.equals("close"), context.isClosed());
+			}
+			assertEquals(retries.size() + 1, requests.size());
+			assertTrue(requests.stream().allMatch(body -> body.contains("\"name\":\"goal\"")));
+		}
+	}
+
+	@Test
+	void closeWaitsForOutstandingDeliveryAndCanRetryWithConcurrentArrivals() {
+		final List<String> requests = new ArrayList<>();
+		final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
+		eventHandler = new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
+			requests.add(new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
+			return requests.size() == 1 ? first
+					: CompletableFuture.completedFuture(new Transport.Response(200, "OK", null));
+		}, Runnable::run);
+		final Context context = createReadyContext();
+		context.track("old", null);
+		final CompletableFuture<Void> sent = context.publishAsync();
+		context.track("new", null);
+		final CompletableFuture<Void> closing = context.closeAsync();
+		assertFalse(closing.isDone());
+		assertEquals(1, requests.size());
+		assertTrue(sent.cancel(false));
+		first.completeExceptionally(new RuntimeException("offline"));
+		assertThrows(CompletionException.class, closing::join);
+		assertFalse(context.isClosed());
+		assertEquals(2, context.pendingEventCount());
+		context.close();
+		assertTrue(context.isClosed());
+		assertEquals(0, context.pendingEventCount());
+		assertEquals(2, requests.size());
+		assertTrue(requests.get(1).contains("old"));
+		assertTrue(requests.get(1).contains("new"));
+	}
+
+	@Test
+	void trackCannotAppendAfterCloseDuringPropertyCapture() {
+		final Context context = createReadyContext();
+		final Map<String, Object> properties = new AbstractMap<String, Object>() {
+			@Override
+			public Set<Entry<String, Object>> entrySet() {
+				context.close();
+				return Collections.emptySet();
+			}
+		};
+		assertThrows(ContextClosedException.class, () -> context.track("late", properties));
+		assertTrue(context.isClosed());
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	@Test
+	void publishHonoursExactEncodedByteLimits() {
+		final List<Integer> sizes = new ArrayList<>();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			sizes.add(part.encoded.length);
+			return CompletableFuture.completedFuture(null);
+		});
+		for (int count : new int[]{1, 2}) {
+			final Context context = createReadyContext();
+			final int limit = (count == 1 ? 10 : 9) * 1024 * 1024;
+			int overhead = 0;
+			for (int delta : new int[]{-limit, -1, 0, 1}) {
+				sizes.clear();
+				final char[] value = new char[limit + delta - overhead];
+				Arrays.fill(value, 'a');
+				context.track("same", mapOf("value", new String(value)));
+				if (count == 2) {
+					context.track("second", null);
+				}
+				if (count == 1 && delta == 1) {
+					assertThrows(CompletionException.class, () -> context.publishAsync().join());
+					assertTrue(sizes.isEmpty());
+					assertEquals(1, context.pendingEventCount());
+					break;
+				}
+				context.publish();
+				if (delta == -limit) {
+					overhead = sizes.get(0);
+				} else if (delta <= 0) {
+					assertEquals(Collections.singletonList(limit + delta), sizes);
+				} else {
+					assertEquals(2, sizes.size());
+					assertTrue(sizes.get(0) <= limit);
+				}
+			}
+		}
+	}
+
+	@Test
+	void publishMeasuresUtf8AndPreservesCompatibleSingletons() {
+		final List<Integer> sizes = new ArrayList<>();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			sizes.add(part.encoded.length);
+			return CompletableFuture.completedFuture(null);
+		});
+		final Context context = createReadyContext();
+		final char[] value = new char[5 * 1024 * 1024 - 1024];
+		Arrays.fill(value, 'é');
+		context.track("large", mapOf("value", new String(value)));
+		context.track("small", null);
+		context.publish();
+		assertEquals(2, sizes.size());
+		assertTrue(sizes.get(0) > 9 * 1024 * 1024 && sizes.get(0) <= 10 * 1024 * 1024);
+		assertTrue(sizes.get(1) < 1024);
+		context.track("oversized", mapOf("value", new String(value) + new String(value, 0, 2048)));
+		context.track("valid", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertEquals(3, sizes.size());
+		assertTrue(sizes.get(2) < 1024);
+		assertEquals(1, context.pendingEventCount());
 	}
 
 	@Test

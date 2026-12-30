@@ -119,7 +119,7 @@ a client-side context.
 |---|---|
 | `LOADING` | The data is being fetched. Reads throw `ContextNotReadyException`. |
 | `READY` | Reads and writes work. |
-| `FAILED` | The data could not be loaded; `context.failure()` says why. The context still works with no experiments: every treatment is 0 and every variable its default, and nothing is published. |
+| `FAILED` | The data could not be loaded; `context.failure()` says why. The context still works with no experiments: every treatment is 0 and every variable its default, and events tracked in this state never reach the collector. |
 | `CLOSING` | `close()` is publishing the pending events. Writes throw `ContextClosedException`. |
 | `CLOSED` | Closed. Writes throw `ContextClosedException`. |
 
@@ -301,13 +301,41 @@ context.publish();                // or publishAsync()
 int pending = context.pendingEventCount();
 ```
 
-A failed publish throws (the blocking form) or fails the future with the transport's `ABsmartlyException`, and the
-events stay queued for the next attempt.
+The SDK sends large queues as sequential requests. It targets 9 MiB of UTF-8 JSON per request and budgets
+9,000 messages, counting each event once per unit. A single event can use the full 10 MiB body limit.
+If the collector replies with HTTP 413, the SDK tries smaller batches. It keeps an event that cannot fit
+on its own pending, reports a failed publish and lets other events through. Later publishes favour new and untried events.
+If these also exceed a local or remote size limit, the next publish reserves a turn for a previously rejected event.
+This can change delivery order.
+Two consecutive single-event size failures stop that publish attempt, including local encoding limits.
+After the first remote 413 the SDK makes at most 32 more batch attempts per publish. If any events remain,
+the publish fails. Several publishes may be needed to reach all deliverable events. Interrupted retries resume
+with the remaining deferred events.
+
+With the built-in publisher, concurrent calls share one follow-up request sequence for new events.
+If the initial context load fails, a publish already in progress and its previously requested follow-up can
+finish. A publish-error callback can request a retry of earlier events. Events tracked after the load failure
+still count as pending until a flush, but never reach the collector.
+If a timer fires during a publish that fails, new events get one more automatic attempt after the publish delay.
+The default JDK transport limits each PUT attempt to 30 seconds. Set `requestTimeout` to override it.
+Close waits for an active publish. If it fails, close also fails and leaves the
+context open for another attempt. Calling `publish()` from a publish or publish-error listener starts
+the operation without waiting on the listener itself. Use the async form to observe completion.
+
+Limit retries requested by an error callback. Each failed retry can invoke the callback again.
+Inside a publish or publish-error callback, do not block on a publish or close future. It may need
+that callback to return before it can complete.
+
+Each accepted request emits its own publish event. If a later request fails, only rejected and unsent events
+return to the queue ahead of newly tracked events. Retry by publishing again. A timeout after the collector
+accepted a request can still cause duplicates. The queue lives in memory and can grow during a prolonged outage.
+
+A failed publish throws `ABsmartlyException` or completes the returned future exceptionally.
 
 ### Closing
 
 `close()` (or `closeAsync()`) publishes the pending events and seals the context: methods that would queue an event
-then throw `ContextClosedException`. Use try-with-resources. `close()` is idempotent; if its publish fails, the events
+then throw `ContextClosedException`. Use try-with-resources. `close()` is idempotent; if its publish fails, unconfirmed events
 stay queued and the context stays open so you can retry.
 
 ### Events
@@ -348,6 +376,8 @@ slow listener slows the call that raised the event (`treatment`, `track`, a publ
 an exception a listener throws is logged and ignored. `ReadyEvent`, `RefreshEvent`, `CloseEvent` and the `ErrorEvent`
 of a failed load or refresh reach listeners after the matching future (`readyAsync()`, `refreshAsync()`,
 `closeAsync()`) completes and its continuations have run, so a listener may wait on that future.
+A failed publish emits one `ErrorEvent` before the publish future completes, including when a timer started it.
+Do not wait for the publish future inside that listener.
 
 **Streams** (`client.events()`, `context.events()`) are a best-effort, asynchronous
 `java.util.concurrent.Flow.Publisher<ContextEvent>`, delivered on the client's executor, or on the SDK's own pool when

@@ -18,7 +18,7 @@ public final class Json {
 
 	private static final ObjectMapper MAPPER = JsonMapperUtils.createStandardObjectMapper();
 	private static final ObjectReader CONTEXT_READER = MAPPER.readerFor(ContextPayload.class);
-	private static final ObjectMapper WRITER_MAPPER = new ObjectMapper();
+	private static final ObjectMapper WRITER_MAPPER = PublishSizeLimit.mapper();
 	private static final ObjectWriter WRITER = WRITER_MAPPER.writer();
 
 	public static ContextPayload decodeContext(final byte[] bytes) {
@@ -77,6 +77,15 @@ public final class Json {
 
 	public static String encode(final Object value) {
 		return new String(encodeBytes(value), StandardCharsets.UTF_8);
+	}
+
+	public static byte[] encodePublish(final Object value, boolean singleton) {
+		try {
+			return PublishSizeLimit.encode(WRITER, value, singleton);
+		} catch (IOException e) {
+			throw new DecodingException("Failed to encode " + value.getClass().getSimpleName() + ": " + e.getMessage(),
+					e);
+		}
 	}
 
 	public static byte[] encodeBytes(final Object value) {

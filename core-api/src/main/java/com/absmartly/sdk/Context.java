@@ -34,6 +34,7 @@ import com.absmartly.sdk.internal.Concurrency;
 import com.absmartly.sdk.internal.Futures;
 import com.absmartly.sdk.internal.Json;
 import com.absmartly.sdk.internal.JsonValues;
+import com.absmartly.sdk.internal.PublishSizeLimit;
 import com.absmartly.sdk.internal.SdkVersion;
 import com.absmartly.sdk.internal.SwitchbackAssigner;
 import com.absmartly.sdk.internal.SwitchbackAttributePath;
@@ -259,11 +260,6 @@ public final class Context implements AutoCloseable {
 
 	/**
 	 * Adds a listener for this context's events; the client's listeners receive them too, after this context's.
-	 * Listeners are called synchronously, on the thread that raised the event, as 1.x called its ContextEventLogger:
-	 * READY, REFRESH, ERROR and CLOSE after the matching future completes, so a listener may wait on it. A slow
-	 * listener slows the call that raised the event. A listener added from inside a callback may or may not receive the
-	 * event being delivered; it receives every event raised after the callback returns. Close the returned subscription
-	 * to remove the listener.
 	 */
 	public Subscription onEvent(final EventListener listener) {
 		return events_.addListener(listener);
@@ -806,8 +802,16 @@ public final class Context implements AutoCloseable {
 
 		try {
 			eventLock_.lock();
+			try {
+				checkNotClosed();
+			} catch (final ContextClosedException error) {
+				assignment.exposureState.compareAndSet(ASSIGNMENT_EXPOSED, ASSIGNMENT_UNEXPOSED);
+				throw error;
+			}
 			pendingCount_.incrementAndGet();
-			exposures_.add(exposure);
+			if (!failed_) {
+				exposures_.add(exposure);
+			}
 		} finally {
 			eventLock_.unlock();
 		}
@@ -1040,8 +1044,11 @@ public final class Context implements AutoCloseable {
 
 		try {
 			eventLock_.lock();
+			checkNotClosed();
 			pendingCount_.incrementAndGet();
-			achievements_.add(achievement);
+			if (!failed_) {
+				achievements_.add(achievement);
+			}
 		} finally {
 			eventLock_.unlock();
 		}
@@ -1051,19 +1058,17 @@ public final class Context implements AutoCloseable {
 		setTimeout();
 	}
 
-	/**
-	 * Publishes the queued exposures and goals now. Fails with the transport's {@link ABsmartlyException}; the events
-	 * stay queued for the next attempt.
-	 */
 	public CompletableFuture<Void> publishAsync() {
 		checkNotClosed();
 
 		return flush();
 	}
 
-	/** The blocking form of {@link #publishAsync()}. */
 	public void publish() {
-		join(publishAsync());
+		final CompletableFuture<Void> publishing = publishAsync();
+		if (inPublishCallback_.get() == null) {
+			join(publishing);
+		}
 	}
 
 	/** How many exposures and goals are queued and not yet published. */
@@ -1117,10 +1122,6 @@ public final class Context implements AutoCloseable {
 		join(refreshAsync());
 	}
 
-	/**
-	 * Publishes the queued events and closes the context. Idempotent: every caller gets the same outcome. If the
-	 * publish fails the events stay queued and the context stays open, so close can be retried.
-	 */
 	public CompletableFuture<Void> closeAsync() {
 		final CompletableFuture<Void> attempt;
 		// The decision to start a close and the publication of its future happen under one lock, so
@@ -1133,7 +1134,7 @@ public final class Context implements AutoCloseable {
 				if ((current == null) || (closed_.get() && current.isCompletedExceptionally())) {
 					return Futures.completed(null);
 				}
-				return closeCallerFuture(current);
+				return callerFuture(current);
 			}
 
 			closing_.set(true);
@@ -1143,31 +1144,22 @@ public final class Context implements AutoCloseable {
 
 		clearRefreshTimer();
 
-		if (pendingCount_.get() > 0) {
-			flush().thenAccept(new Consumer<Void>() {
-				@Override
-				public void accept(Void x) {
-					Context.this.completeClose(attempt);
-				}
-			}).exceptionally(new Function<Throwable, Void>() {
-				@Override
-				public Void apply(Throwable exception) {
-					// If events were restored by flush's failure handler, leave the context
-					// open so a retry of closeAsync() can attempt to publish them.
-					if (pendingCount_.get() == 0) {
-						closed_.set(true);
-					}
-					closing_.set(false);
-					attempt.completeExceptionally(exception);
+		flush().thenAccept(new Consumer<Void>() {
+			@Override
+			public void accept(Void x) {
+				Context.this.completeClose(attempt);
+			}
+		}).exceptionally(new Function<Throwable, Void>() {
+			@Override
+			public Void apply(Throwable exception) {
+				closing_.set(false);
+				attempt.completeExceptionally(exception);
 
-					return null;
-				}
-			});
-		} else {
-			completeClose(attempt);
-		}
+				return null;
+			}
+		});
 
-		return closeCallerFuture(attempt);
+		return callerFuture(attempt);
 	}
 
 	// The context stream receives CLOSE and completes before the close future does, so it ends on CLOSE whatever the
@@ -1189,8 +1181,20 @@ public final class Context implements AutoCloseable {
 
 	// Do not expose the internal completion gate: completing or cancelling a caller's dependent future
 	// must not release any other close caller.
-	private static CompletableFuture<Void> closeCallerFuture(final CompletableFuture<Void> attempt) {
-		return attempt.thenApply(ignored -> null);
+	private static CompletableFuture<Void> callerFuture(final CompletableFuture<Void> attempt) {
+		final CompletableFuture<Void> caller = Futures.incomplete();
+		attempt.handle(new BiFunction<Void, Throwable, Void>() {
+			@Override
+			public Void apply(Void value, Throwable failure) {
+				if (failure == null) {
+					caller.complete(null);
+				} else {
+					caller.completeExceptionally(failure);
+				}
+				return null;
+			}
+		});
+		return caller;
 	}
 
 	/**
@@ -1202,155 +1206,419 @@ public final class Context implements AutoCloseable {
 	@Override
 	public void close() {
 		final CompletableFuture<Void> closing = closeAsync();
-		if (!EventDispatcher.inCallback()) {
+		if (!EventDispatcher.inCallback() && inPublishCallback_.get() == null) {
 			join(closing);
 		}
 	}
 
 	private CompletableFuture<Void> flush() {
+		return flush(null, false);
+	}
+
+	private CompletableFuture<Void> flush(final @Nullable CompletableFuture<Void> reserved, boolean automatic) {
 		clearTimeout();
 
-		if (!failed_) {
-			if (pendingCount_.get() > 0) {
-				ExposurePayload[] exposures = null;
-				GoalAchievement[] achievements = null;
-				int eventCount;
-				final CompletableFuture<Void> result = Futures.incomplete();
-				final CompletableFuture<Void> callerResult = Futures.incomplete();
-				result.handle(new BiFunction<Void, Throwable, Void>() {
+		final PublishPayload event;
+		final CompletableFuture<Void> result;
+		final int deferredExposures;
+		final int deferredGoals;
+		final int resume;
+		final int turn;
+		final boolean goalsFirst;
+		eventLock_.lock();
+		try {
+			final boolean retry = publishing_ != null && inPublishCallback_.get() == ContextEventLogger.EventType.Error;
+			if (failed_ && reserved == null && !scheduledPublish_ && !retry) {
+				if (errorRetry_ != null) {
+					return callerFuture(errorRetry_);
+				}
+				if (followUp_ != null) {
+					return callerFuture(followUp_);
+				}
+				if (reportingPublishError_) {
+					return callerFuture(publishing_);
+				}
+				exposures_.clear();
+				achievements_.clear();
+				pendingCount_.set(0);
+				deferredExposures_ = deferredGoals_ = resume_ = 0;
+			}
+			if (reserved == null && publishing_ != null) {
+				if (scheduledPublish_ || pendingCount_.get() == 0) {
+					return callerFuture(publishing_);
+				}
+				if (retry) {
+					if (errorRetry_ == null) {
+						errorRetry_ = Futures.incomplete();
+					}
+					return callerFuture(errorRetry_);
+				}
+				if (followUp_ == null) {
+					followUp_ = Futures.incomplete();
+				}
+				automaticFollowUp_ |= automatic;
+				return callerFuture(followUp_);
+			}
+			scheduledPublish_ = false;
+			if (reserved == null && pendingCount_.get() == 0) {
+				return Futures.completed(null);
+			}
+			event = new PublishPayload();
+			if (!exposures_.isEmpty()) {
+				event.exposures = exposures_.toArray(new ExposurePayload[0]);
+				exposures_.clear();
+			}
+			if (!achievements_.isEmpty()) {
+				event.goals = achievements_.toArray(new GoalAchievement[0]);
+				achievements_.clear();
+			}
+			pendingCount_.set(0);
+			deferredExposures = deferredExposures_;
+			deferredGoals = deferredGoals_;
+			resume = resume_;
+			final int deferred = deferredExposures + deferredGoals;
+			turn = priorityRetry_ && deferred > 0 ? retryTurn_ : -1;
+			if (turn >= 0) {
+				final int cycle = deferredExposures > 0 && deferredGoals > 0
+						? 2 * Math.max(deferredExposures, deferredGoals)
+						: deferred;
+				retryTurn_ = turn > 0 ? turn - 1 : cycle - 1;
+			}
+			priorityRetry_ = false;
+			goalsFirst = goalsFirst_;
+			goalsFirst_ = false;
+			deferredExposures_ = deferredGoals_ = resume_ = 0;
+			result = reserved != null ? reserved : Futures.incomplete();
+			if (eventHandler_ instanceof Client) {
+				publishing_ = result;
+			}
+		} finally {
+			eventLock_.unlock();
+		}
+
+		final PublishBatches batches = new PublishBatches(event, result, deferredExposures, deferredGoals, resume, turn,
+				goalsFirst);
+		try {
+			event.hashed = true;
+			event.publishedAt = clock_.millis();
+
+			try {
+				contextLock_.writeLock().lock();
+				event.units = Algorithm.mapSetToArray(units_.entrySet(), new Unit[0],
+						new Function<Map.Entry<String, Object>, Unit>() {
+							@Override
+							public Unit apply(Map.Entry<String, Object> entry) {
+								return new Unit(entry.getKey(),
+										new String(getUnitHash(entry.getKey(), entry.getValue()),
+												StandardCharsets.US_ASCII));
+							}
+						});
+				final long systemSetAt = earliestEventAt(event.exposures, event.goals, event.publishedAt);
+				event.attributes = buildPublishAttributes(systemSetAt);
+			} finally {
+				contextLock_.writeLock().unlock();
+			}
+			batches.start();
+		} catch (Throwable failure) {
+			batches.finish(failure);
+		}
+		return callerFuture(result);
+	}
+
+	private void settlePublish(CompletableFuture<Void> result, final @Nullable Throwable failure) {
+		final CompletableFuture<Void> next;
+		final CompletableFuture<Void> waiting;
+		final boolean automatic;
+		eventLock_.lock();
+		try {
+			waiting = followUp_;
+			next = failure == null ? waiting : errorRetry_;
+			errorRetry_ = null;
+			automatic = automaticFollowUp_;
+			followUp_ = null;
+			automaticFollowUp_ = false;
+			publishing_ = next;
+			scheduledPublish_ = next != null;
+			reportingPublishError_ = false;
+		} finally {
+			eventLock_.unlock();
+		}
+		if (next != null) {
+			AsyncExecutor.get().execute(new Runnable() {
+				@Override
+				public void run() {
+					flush(next, false);
+				}
+			});
+		}
+		if (failure == null) {
+			result.complete(null);
+		} else {
+			if (waiting != null) {
+				waiting.completeExceptionally(failure);
+			}
+			result.completeExceptionally(failure);
+			if (automatic && next == null && !closing_.get() && !closed_.get() && pendingCount_.get() > 0) {
+				setTimeout();
+			}
+		}
+	}
+
+	private final class PublishBatches implements Runnable {
+		private final PublishPayload snapshot;
+		private final int total;
+		private final int exposureCount;
+		private int maxCount;
+		private final CompletableFuture<Void> result;
+		private final BitSet rejected = new BitSet();
+		private final BitSet remaining = new BitSet();
+		private final BitSet previous = new BitSet();
+		private int deferredExposures;
+		private int deferredGoals;
+		private boolean retrying;
+		private int resume;
+		private boolean priorityRetry;
+		private boolean reservedRetry;
+		private final int freshStart;
+		private boolean goalsFirst;
+		private int offset;
+		private int width;
+		private int consecutiveRejections;
+		private int remoteLimit;
+		private Throwable firstRejection;
+		private Throwable remoteFailure;
+		private int remainingAttempts = 32;
+
+		PublishBatches(PublishPayload snapshot, CompletableFuture<Void> result, int deferredExposures,
+				int deferredGoals, int resume, int turn, boolean goalsFirst) {
+			this.resume = resume;
+			this.snapshot = snapshot;
+			this.result = result;
+			this.deferredExposures = deferredExposures;
+			this.deferredGoals = deferredGoals;
+			exposureCount = snapshot.exposures == null ? 0 : snapshot.exposures.length;
+			total = exposureCount + (snapshot.goals == null ? 0 : snapshot.goals.length);
+			previous.set(0, deferredExposures);
+			previous.set(exposureCount, exposureCount + deferredGoals);
+			remaining.set(0, total);
+			remaining.andNot(previous);
+			freshStart = goalsFirst ? exposureCount : 0;
+			offset = freshStart;
+			if (turn >= 0) {
+				final boolean both = deferredExposures > 0 && deferredGoals > 0;
+				final boolean goal = deferredExposures == 0 || (both && turn % 2 == 0);
+				final int cursor = both ? turn / 2 : turn;
+				offset = goal ? exposureCount + cursor % deferredGoals : cursor % deferredExposures;
+				previous.clear(offset);
+				remaining.set(offset);
+				retrying = reservedRetry = true;
+			}
+		}
+
+		private void start() {
+			maxCount = Math.max(1, 9000 / Math.max(1, snapshot.units.length));
+			remoteLimit = maxCount;
+			width = reservedRetry ? 1 : maxCount;
+			if (advance()) {
+				run();
+			}
+		}
+
+		private PublishPayload batch() {
+			final PublishPayload part = new PublishPayload();
+			part.hashed = snapshot.hashed;
+			part.units = new Unit[snapshot.units.length];
+			for (int i = 0; i < snapshot.units.length; i++) {
+				final Unit unit = snapshot.units[i];
+				part.units[i] = new Unit(unit.type, unit.uid);
+			}
+			part.publishedAt = snapshot.publishedAt;
+			if (snapshot.attributes != null) {
+				part.attributes = new AttributePayload[snapshot.attributes.length];
+				for (int i = 0; i < snapshot.attributes.length; i++) {
+					final AttributePayload attr = snapshot.attributes[i];
+					part.attributes[i] = new AttributePayload(attr.name, attr.value, attr.targetValue, attr.setAt);
+				}
+			}
+			final int end = offset + width;
+			if (offset < exposureCount) {
+				part.exposures = Arrays.copyOfRange(snapshot.exposures, offset, Math.min(end, exposureCount));
+			}
+			if (end > exposureCount) {
+				part.goals = Arrays.copyOfRange(snapshot.goals, Math.max(offset - exposureCount, 0),
+						end - exposureCount);
+			}
+			return part;
+		}
+
+		@Override
+		public void run() {
+			try {
+				if (remoteFailure != null && remainingAttempts-- == 0) {
+					finish(remoteFailure);
+					return;
+				}
+				final PublishPayload part = batch();
+				PublishSizeLimit.prepare(part.goals);
+				part.encoded = Json.encodePublish(part, width == 1);
+				eventHandler_.publish(Context.this, part).handle(new BiFunction<Void, Throwable, Void>() {
 					@Override
-					public Void apply(Void ignoredResult, Throwable exception) {
-						if (exception != null) {
-							callerResult.completeExceptionally(exception);
+					public Void apply(Void ignored, Throwable failure) {
+						if (failure != null) {
+							failed(failure);
 						} else {
-							callerResult.complete(null);
+							AsyncExecutor.get().execute(new Runnable() {
+								@Override
+								public void run() {
+									try {
+										PublishSizeLimit.release(part.goals);
+										inPublishCallback_.set(ContextEventLogger.EventType.Publish);
+										logEvent(ContextEventLogger.EventType.Publish, part);
+									} catch (Throwable ignored) {} finally {
+										inPublishCallback_.remove();
+									}
+									if (retrying) {
+										final int exposures = Math.max(0,
+												Math.min(offset + width, exposureCount) - offset);
+										deferredExposures -= exposures;
+										deferredGoals -= width - exposures;
+									}
+									remaining.clear(offset, offset + width);
+									offset += width;
+									if (consecutiveRejections > 0) {
+										remoteLimit = maxCount;
+										consecutiveRejections = 0;
+									}
+									width = Math.min(remoteLimit, width * 2);
+									next();
+								}
+							});
 						}
 						return null;
 					}
 				});
-
-				try {
-					eventLock_.lock();
-					eventCount = pendingCount_.get();
-
-					if (eventCount > 0) {
-						if (!exposures_.isEmpty()) {
-							exposures = exposures_.toArray(new ExposurePayload[0]);
-							exposures_.clear();
-						}
-
-						if (!achievements_.isEmpty()) {
-							achievements = achievements_.toArray(new GoalAchievement[0]);
-							achievements_.clear();
-						}
-
-						pendingCount_.set(0);
-					}
-				} finally {
-					eventLock_.unlock();
-				}
-
-				if (eventCount > 0) {
-					final PublishPayload event = new PublishPayload();
-					event.hashed = true;
-					event.publishedAt = clock_.millis();
-
-					try {
-						contextLock_.writeLock().lock();
-						event.units = Algorithm.mapSetToArray(units_.entrySet(), new Unit[0],
-								new Function<Map.Entry<String, Object>, Unit>() {
-									@Override
-									public Unit apply(Map.Entry<String, Object> entry) {
-										return new Unit(entry.getKey(),
-												new String(getUnitHash(entry.getKey(), entry.getValue()),
-														StandardCharsets.US_ASCII));
-									}
-								});
-						final long systemSetAt = earliestEventAt(exposures, achievements, event.publishedAt);
-						event.attributes = buildPublishAttributes(systemSetAt);
-					} finally {
-						contextLock_.writeLock().unlock();
-					}
-					event.exposures = exposures;
-					event.goals = achievements;
-
-					final ExposurePayload[] finalExposures = exposures;
-					final GoalAchievement[] finalAchievements = achievements;
-					final int finalEventCount = eventCount;
-
-					final Function<Throwable, Void> onPublishFailure = new Function<Throwable, Void>() {
-						@Override
-						public Void apply(Throwable throwable) {
-							try {
-								eventLock_.lock();
-								if (finalExposures != null) {
-									for (int i = finalExposures.length - 1; i >= 0; i--) {
-										exposures_.add(0, finalExposures[i]);
-									}
-								}
-								if (finalAchievements != null) {
-									for (int i = finalAchievements.length - 1; i >= 0; i--) {
-										achievements_.add(0, finalAchievements[i]);
-									}
-								}
-								pendingCount_.addAndGet(finalEventCount);
-							} finally {
-								eventLock_.unlock();
-							}
-
-							try {
-								Context.this.logError(throwable);
-							} catch (final Throwable ignored) {
-								// diagnostic logger failures must not affect publish accounting
-							}
-							result.completeExceptionally(throwable);
-							return null;
-						}
-					};
-
-					final CompletableFuture<Void> publishResult;
-					try {
-						// Encoded once: the PUT sends these bytes and PublishEvent.toJson() reports them, so a goal
-						// property that serializes differently on a second read cannot make the two disagree.
-						event.encoded = Json.encodeBytes(event);
-						publishResult = eventHandler_.publish(this, event);
-					} catch (final Throwable throwable) {
-						onPublishFailure.apply(throwable);
-						return callerResult;
-					}
-
-					// The Publish log event runs in its own stage so a logger exception cannot be
-					// mistaken for a publisher failure and trigger event restoration.
-					publishResult.thenRunAsync(new Runnable() {
-						@Override
-						public void run() {
-							try {
-								Context.this.logEvent(ContextEventLogger.EventType.Publish, event);
-							} catch (final Throwable ignored) {
-								// diagnostic logger failures must not affect publish accounting
-							} finally {
-								result.complete(null);
-							}
-						}
-					}, AsyncExecutor.get());
-
-					publishResult.exceptionally(onPublishFailure);
-
-					return callerResult;
-				}
-			}
-		} else {
-			try {
-				eventLock_.lock();
-				exposures_.clear();
-				achievements_.clear();
-				pendingCount_.set(0);
-			} finally {
-				eventLock_.unlock();
+			} catch (Throwable failure) {
+				failed(failure);
 			}
 		}
 
-		return Futures.completed(null);
+		private void failed(Throwable failure) {
+			final Throwable cause = Futures.unwrap(failure);
+			final boolean remote = cause instanceof HttpStatusException
+					&& ((HttpStatusException) cause).statusCode() == 413;
+			if (!remote && !(cause instanceof PublishSizeLimit)) {
+				finish(failure);
+				return;
+			}
+			if (remote) {
+				remoteFailure = failure;
+			}
+			if (!retrying) {
+				goalsFirst = offset < exposureCount;
+				priorityRetry = !previous.isEmpty();
+			}
+			if (width > 1) {
+				width /= 2;
+				if (remote) {
+					remoteLimit = width;
+				}
+				AsyncExecutor.get().execute(this);
+				return;
+			}
+			if (firstRejection == null) {
+				firstRejection = failure;
+			}
+			if (retrying) {
+				resume++;
+			} else if (offset < exposureCount) {
+				deferredExposures++;
+			} else {
+				deferredGoals++;
+			}
+			remaining.clear(offset);
+			rejected.set(offset++);
+			if (++consecutiveRejections >= 2) {
+				finish(firstRejection);
+				return;
+			}
+			next();
+		}
+
+		private boolean advance() {
+			offset = remaining.nextSetBit(offset);
+			if (offset < 0 && !remaining.isEmpty()) {
+				if (retrying) {
+					resume = 0;
+				}
+				offset = remaining.nextSetBit(0);
+			}
+			if (offset < 0 && !previous.isEmpty()) {
+				remaining.or(previous);
+				previous.clear();
+				retrying = true;
+				resume %= remaining.cardinality();
+				offset = remaining.nextSetBit(0);
+				for (int i = 0; i < resume; i++) {
+					offset = remaining.nextSetBit(offset + 1);
+				}
+			}
+			if (offset < 0) {
+				finish(firstRejection);
+				return false;
+			}
+			width = Math.min(width, remaining.nextClearBit(offset) - offset);
+			return true;
+		}
+
+		private void next() {
+			if (reservedRetry) {
+				reservedRetry = retrying = false;
+				offset = freshStart;
+				width = maxCount;
+			}
+			if (advance()) {
+				AsyncExecutor.get().execute(this);
+			}
+		}
+
+		private void finish(Throwable failure) {
+			if (failure == null) {
+				settlePublish(result, null);
+				return;
+			}
+			final List<ExposurePayload> exposures = new ArrayList<ExposurePayload>();
+			final List<GoalAchievement> goals = new ArrayList<GoalAchievement>();
+			rejected.or(remaining);
+			rejected.or(previous);
+			for (int index = rejected.nextSetBit(0); index >= 0; index = rejected.nextSetBit(index + 1)) {
+				if (index < exposureCount) {
+					exposures.add(snapshot.exposures[index]);
+				} else {
+					goals.add(snapshot.goals[index - exposureCount]);
+				}
+			}
+			eventLock_.lock();
+			try {
+				deferredExposures_ = deferredExposures;
+				deferredGoals_ = deferredGoals;
+				resume_ = resume;
+				priorityRetry_ = priorityRetry;
+				goalsFirst_ = goalsFirst;
+				exposures_.addAll(0, exposures);
+				achievements_.addAll(0, goals);
+				pendingCount_.addAndGet(exposures.size() + goals.size());
+				reportingPublishError_ = publishing_ != null;
+			} finally {
+				eventLock_.unlock();
+			}
+			try {
+				inPublishCallback_.set(ContextEventLogger.EventType.Error);
+				logError(failure);
+			} catch (Throwable ignored) {} finally {
+				inPublishCallback_.remove();
+			}
+			settlePublish(result, failure);
+		}
 	}
 
 	private void checkNotClosed() {
@@ -2541,13 +2809,7 @@ public final class Context implements AutoCloseable {
 						timeout_ = scheduler_.schedule(new Runnable() {
 							@Override
 							public void run() {
-								Context.this.flush().exceptionally(new Function<Throwable, Void>() {
-									@Override
-									public Void apply(Throwable exception) {
-										Context.this.logError(exception);
-										return null;
-									}
-								});
+								Context.this.flush(null, true);
 							}
 						}, publishDelay_, TimeUnit.MILLISECONDS);
 					}
@@ -2960,6 +3222,19 @@ public final class Context implements AutoCloseable {
 	private final Map<HoldoutCacheKey, HoldoutAssignment> holdoutAssignmentCache_ = new HashMap<HoldoutCacheKey, HoldoutAssignment>();
 
 	private final ReentrantLock eventLock_ = new ReentrantLock();
+	private CompletableFuture<Void> publishing_;
+	private CompletableFuture<Void> followUp_;
+	private CompletableFuture<Void> errorRetry_;
+	private boolean automaticFollowUp_;
+	private boolean scheduledPublish_;
+	private boolean reportingPublishError_;
+	private int resume_;
+	private boolean priorityRetry_;
+	private int retryTurn_;
+	private boolean goalsFirst_;
+	private final ThreadLocal<ContextEventLogger.EventType> inPublishCallback_ = new ThreadLocal<ContextEventLogger.EventType>();
+	private int deferredExposures_;
+	private int deferredGoals_;
 	private final ArrayList<ExposurePayload> exposures_ = new ArrayList<ExposurePayload>();
 	private final ArrayList<GoalAchievement> achievements_ = new ArrayList<GoalAchievement>();
 

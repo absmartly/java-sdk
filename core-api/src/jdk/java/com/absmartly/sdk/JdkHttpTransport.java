@@ -109,6 +109,8 @@ public final class JdkHttpTransport implements Transport {
 		}
 		if (requestTimeout_ != null) {
 			http.timeout(requestTimeout_);
+		} else if ("PUT".equalsIgnoreCase(request.method())) {
+			http.timeout(Duration.ofSeconds(30));
 		}
 		if ((httpVersion_ == null) && "http".equalsIgnoreCase(request.uri().getScheme())) {
 			http.version(HttpClient.Version.HTTP_1_1);
@@ -121,7 +123,7 @@ public final class JdkHttpTransport implements Transport {
 	// Each attempt (a first try or a retry) gets the full requestTimeout; the redirect hops within it share that one
 	// deadline, so a chain of redirects cannot stretch an attempt past the timeout.
 	private CompletableFuture<Response> attempt(final HttpRequest request, final int execCount, final boolean decode) {
-		final long deadline = (requestTimeout_ != null) ? (System.nanoTime() + requestTimeout_.toNanos()) : 0;
+		final long deadline = request.timeout().map(timeout -> System.nanoTime() + timeout.toNanos()).orElse(0L);
 		return attempt(request, execCount, 0, deadline, decode);
 	}
 
@@ -152,7 +154,7 @@ public final class JdkHttpTransport implements Transport {
 		// completeOnTimeout fires on the JDK's shared delay thread: the hop is handed to the callback executor so
 		// neither it nor the caller's callbacks run there.
 		// The drain wait never extends the attempt: it is cut to whatever remains of the request deadline.
-		final long waitNanos = (requestTimeout_ != null)
+		final long waitNanos = (deadline != 0)
 				? Math.max(0, Math.min(TimeUnit.MILLISECONDS.toNanos(DRAIN_WAIT_MS), deadline - System.nanoTime()))
 				: TimeUnit.MILLISECONDS.toNanos(DRAIN_WAIT_MS);
 		return onCallbackExecutor(drained.copy().completeOnTimeout(null, waitNanos, TimeUnit.NANOSECONDS))
@@ -294,7 +296,7 @@ public final class JdkHttpTransport implements Transport {
 			final long deadline, final boolean decode) {
 		// A redirect hop (or an attempt) whose shared deadline has already passed is not started: sending it could
 		// deliver a publish the caller is told timed out, and that is then queued to be sent again.
-		if ((requestTimeout_ != null) && (deadline - System.nanoTime() <= 0)) {
+		if ((deadline != 0) && (deadline - System.nanoTime() <= 0)) {
 			return timedOut(request, " timed out", null);
 		}
 		final HttpClient client = httpClient_;
@@ -310,7 +312,7 @@ public final class JdkHttpTransport implements Transport {
 		// exchange, up to the last byte of the body. The deadline goes on a copy: orTimeout completes the future it is
 		// called on, and the original must stay incomplete so cancelling it still reaches the exchange. orTimeout fires
 		// on the JDK's shared delay thread, so everything after it runs on the callback executor.
-		final CompletableFuture<HttpResponse<byte[]>> timed = (requestTimeout_ != null)
+		final CompletableFuture<HttpResponse<byte[]>> timed = (deadline != 0)
 				? sent.copy().orTimeout(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)
 				: sent;
 		return onCallbackExecutor(timed)
@@ -483,8 +485,6 @@ public final class JdkHttpTransport implements Transport {
 		}
 
 		/**
-		 * A timeout for each request attempt, from send to the end of the response, including any same-origin
-		 * redirects it follows (default: none, as in 1.x).
 		 * An expired attempt fails the request with {@link RequestTimeoutException} and is not retried. A connect
 		 * timeout ({@link #connectTimeout(Duration)}) is retried, and raises {@link RequestTimeoutException} when the
 		 * retries run out. On JDK 11 the JDK client cannot be stopped mid-response, so a timed-out body keeps
