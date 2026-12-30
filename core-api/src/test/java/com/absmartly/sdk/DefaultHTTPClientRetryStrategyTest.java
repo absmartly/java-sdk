@@ -12,6 +12,8 @@ import org.apache.hc.core5.http.HttpRequest;
 import org.apache.hc.core5.http.HttpResponse;
 import org.apache.hc.core5.http.protocol.BasicHttpContext;
 import org.apache.hc.core5.http.protocol.HttpContext;
+import org.apache.hc.core5.http2.H2Error;
+import org.apache.hc.core5.http2.H2StreamResetException;
 import org.apache.hc.core5.util.TimeValue;
 import org.junit.jupiter.api.Test;
 
@@ -24,6 +26,9 @@ class DefaultHTTPClientRetryStrategyTest extends TestUtils {
 
 		final HttpRequest put = SimpleRequestBuilder.put("http://localhost/v1/context").build();
 		assertFalse(strategy.retryRequest(put, new java.net.SocketTimeoutException(), 1, context));
+		assertFalse(strategy.retryRequest(put, new H2StreamResetException(H2Error.NO_ERROR, "timeout"), 1, context));
+		assertTrue(
+				strategy.retryRequest(put, new H2StreamResetException(H2Error.REFUSED_STREAM, "refused"), 1, context));
 		assertTrue(strategy.retryRequest(put, new ConnectTimeoutException("timeout"), 1, context));
 
 		int i = 1;
