@@ -565,28 +565,29 @@ class ContextTest extends TestUtils {
 	}
 
 	@Test
-	void errorCallbackCanRetryPublishOrCloseWithoutLooping() throws Exception {
-		for (String action : Arrays.asList("publish", "close", "offline")) {
+	void errorCallbacksCanRequestSuccessiveRetriesOrClose() throws Exception {
+		for (String action : Arrays.asList("publish", "close", "recovered", "offline")) {
 			final List<String> requests = new ArrayList<>();
 			final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
 			eventHandler = new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
 				requests.add(new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
-				if (requests.size() > 1 && action.equals("offline")) {
+				if (requests.size() > 1 && (action.equals("offline")
+						|| (requests.size() == 2 && action.equals("recovered")))) {
 					return failedFuture(new RuntimeException("still offline"));
 				}
 				return requests.size() == 1 ? first
 						: CompletableFuture.completedFuture(new Transport.Response(200, "OK", null));
 			}, Runnable::run);
-			final AtomicReference<CompletableFuture<Void>> retry = new AtomicReference<>();
+			final List<CompletableFuture<Void>> retries = Collections.synchronizedList(new ArrayList<>());
 			final Context context = createReadyContext();
 			context.onEvent(event -> {
 				if (event.type() == com.absmartly.sdk.event.ContextEvent.Type.ERROR) {
 					if (action.equals("close")) {
 						context.close();
-						retry.set(context.closeAsync());
-					} else {
+						retries.add(context.closeAsync());
+					} else if (retries.size() < 2) {
 						context.publish();
-						retry.set(context.publishAsync());
+						retries.add(context.publishAsync());
 					}
 				} else if (event.type() == com.absmartly.sdk.event.ContextEvent.Type.PUBLISH
 						&& !action.equals("close")) {
@@ -597,17 +598,22 @@ class ContextTest extends TestUtils {
 			final CompletableFuture<Void> initial = context.publishAsync();
 			first.completeExceptionally(new RuntimeException("offline"));
 			assertThrows(ExecutionException.class, () -> initial.get(5, TimeUnit.SECONDS));
-			assertNotNull(retry.get());
+			final boolean repeated = action.equals("offline") || action.equals("recovered");
+			if (repeated) {
+				assertThrows(ExecutionException.class, () -> retries.get(0).get(5, TimeUnit.SECONDS));
+			}
+			assertEquals(repeated ? 2 : 1, retries.size());
+			final CompletableFuture<Void> last = retries.get(retries.size() - 1);
 			if (action.equals("offline")) {
-				assertThrows(ExecutionException.class, () -> retry.get().get(5, TimeUnit.SECONDS));
+				assertThrows(ExecutionException.class, () -> last.get(5, TimeUnit.SECONDS));
 				assertEquals(1, context.pendingEventCount());
 			} else {
-				retry.get().get(5, TimeUnit.SECONDS);
+				last.get(5, TimeUnit.SECONDS);
 				assertEquals(0, context.pendingEventCount());
 				assertEquals(action.equals("close"), context.isClosed());
 			}
-			assertEquals(2, requests.size());
-			assertTrue(requests.get(1).contains("goal"));
+			assertEquals(retries.size() + 1, requests.size());
+			assertTrue(requests.stream().allMatch(body -> body.contains("goal")));
 		}
 	}
 

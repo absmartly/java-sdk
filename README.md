@@ -318,6 +318,7 @@ Close waits for an active publish. If it fails, close also fails and leaves the
 context open for another attempt. Calling `publish()` from a publish or publish-error listener starts
 the operation without waiting on the listener itself. Use the async form to observe completion.
 
+Limit retries requested by an error callback. Each failed retry can invoke the callback again.
 Inside a publish or publish-error callback, do not block on a publish or close future. It may need
 that callback to return before it can complete.
 
