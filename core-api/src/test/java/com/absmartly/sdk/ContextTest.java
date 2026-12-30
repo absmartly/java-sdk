@@ -323,9 +323,231 @@ class ContextTest extends TestUtils {
 			context.track("goal" + i, null);
 		}
 		assertThrows(CompletionException.class, () -> context.publishAsync().join());
-		assertEquals(6, reads.get());
+		assertEquals(1, reads.get());
 		assertEquals(16, context.getPendingCount());
 		verify(http, Mockito.never()).put(any(), any(), any(), any());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void replacingHandlerArraysCannotLoseARejectedSnapshot(boolean replaceGoals) throws Exception {
+		final RuntimeException offline = new RuntimeException("offline");
+		final List<String> requests = new ArrayList<>();
+		final ContextEventHandler delegate = recordingHandler(requests, false, 200);
+		final List<PublishEvent> attempts = new ArrayList<>();
+		eventHandler = (context, event) -> {
+			attempts.add(event);
+			if (attempts.size() == 1) {
+				if (replaceGoals) {
+					event.goals = new GoalAchievement[0];
+				} else {
+					event.exposures = new Exposure[0];
+				}
+				return failedFuture(offline);
+			}
+			return delegate.publish(context, event);
+		};
+		final Context context = createReadyContext();
+		context.getTreatment("exp_test_ab");
+		context.track("cart", null);
+		final CompletableFuture<Void> failed = context.publishAsync();
+		assertSame(offline, assertThrows(ExecutionException.class, () -> failed.get(5, TimeUnit.SECONDS)).getCause());
+		assertEquals(2, context.getPendingCount());
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(0, context.getPendingCount());
+		assertEquals(2, attempts.size());
+		assertEquals(1, requests.size());
+		assertTrue(requests.get(0).contains("\"name\":\"cart\""));
+		assertTrue(requests.get(0).contains("\"name\":\"exp_test_ab\""));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void splitAttributesSurviveConsumptionAndLoggerRedaction(boolean iterator) throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, false, 200, 401, 200);
+		final List<Object> observed = new ArrayList<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Publish) {
+				final PublishEvent part = (PublishEvent) data;
+				final Attribute attr = part.attributes[0];
+				observed.add(attr.value);
+				if (observed.size() == 1) {
+					part.units[0].uid = "REDACTED";
+					if (attr.value instanceof Map) {
+						((Map<?, ?>) attr.value).clear();
+					}
+					attr.value = "REDACTED";
+				}
+			}
+		};
+		final Context context = createReadyContext();
+		context.setAttribute("items", iterator ? Arrays.asList("sku1").iterator() : mapOf("region", "west"));
+		for (int i = 0; i < 3001; i++) {
+			context.track("goal" + i, null);
+		}
+		assertThrows(ExecutionException.class, () -> context.publishAsync().get(10, TimeUnit.SECONDS));
+		assertEquals(1, context.getPendingCount());
+		context.closeAsync().get(10, TimeUnit.SECONDS);
+		assertEquals(0, context.getPendingCount());
+		assertEquals(3, requests.size());
+		assertEquals(2, observed.size());
+		for (String body : requests) {
+			assertTrue(body.contains(iterator ? "\"value\":[\"sku1\"]" : "\"value\":{\"region\":\"west\"}"));
+			assertFalse(body.contains("REDACTED"));
+		}
+		assertTrue(requests.get(2).contains("\"name\":\"goal3000\""));
+		assertFalse(requests.get(2).contains("\"name\":\"goal2999\""));
+		if (!iterator) {
+			assertEquals(mapOf("region", "west"), observed.get(1));
+			assertEquals(mapOf("region", "west"), context.getAttribute("items"));
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void defaultEncodingPreservesCartOnLocalAndRemoteSplits(boolean local) throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, true, local ? 200 : 413, 200, 200);
+		final Context context = createReadyContext();
+		context.track("cart", mapOf("items", Arrays.asList("sku1").iterator()));
+		final char[] padding = new char[local ? 9 * 1024 * 1024 : 0];
+		Arrays.fill(padding, 'a');
+		context.track("padding", mapOf("value", new String(padding)));
+		context.publishAsync().get(10, TimeUnit.SECONDS);
+		assertEquals(local ? 2 : 3, requests.size());
+		assertTrue(requests.get(requests.size() - 2).contains("\"items\":[\"sku1\"]"));
+		assertTrue(requests.get(requests.size() - 1).contains("\"name\":\"padding\""));
+		assertEquals(0, context.getPendingCount());
+	}
+
+	private ContextEventHandler recordingHandler(List<String> requests, boolean explicit, int... statuses) {
+		final HTTPClient http = mock(HTTPClient.class);
+		when(http.put(any(), any(), any(), any())).thenAnswer(invocation -> {
+			final HTTPClient.Response response = mock(HTTPClient.Response.class);
+			when(response.getStatusCode()).thenReturn(statuses[requests.size()]);
+			requests.add(new String((byte[]) invocation.getArgument(3), java.nio.charset.StandardCharsets.UTF_8));
+			return CompletableFuture.completedFuture(response);
+		});
+		final ClientConfig config = ClientConfig.create().setEndpoint("https://localhost/v1")
+				.setAPIKey("key").setApplication("app").setEnvironment("dev").setExecutor(Runnable::run);
+		if (explicit) {
+			config.setContextEventSerializer(new DefaultContextEventSerializer());
+		}
+		return new DefaultContextEventHandler(Client.create(config, http));
+	}
+
+	@Test
+	void splitAttributesAndGoalsKeepSharedValuesAcrossRemoteSplits() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, true, 413, 200, 200);
+		final List<PublishEvent> observed = new ArrayList<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Publish) {
+				final PublishEvent part = (PublishEvent) data;
+				observed.add(part);
+				if (observed.size() == 1) {
+					((Map<?, ?>) part.attributes[0].value).clear();
+					((List<?>) part.goals[0].properties.get("items")).clear();
+				}
+			}
+		};
+		final Context context = createReadyContext();
+		final List<String> items = new ArrayList<>(Arrays.asList("sku1"));
+		context.setAttribute("account", mapOf("region", "west", "ids", Arrays.asList(123).iterator()));
+		context.track("first", mapOf("items", items));
+		context.track("second", mapOf("items", items));
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(3, requests.size());
+		for (String body : requests) {
+			assertTrue(body.contains("\"items\":[\"sku1\"]"));
+			assertTrue(body.contains("\"ids\":[123]"));
+			assertTrue(body.contains("\"region\":\"west\""));
+		}
+		assertEquals(2, observed.size());
+		assertTrue(((Map<?, ?>) observed.get(0).attributes[0].value).isEmpty());
+		assertTrue(((List<?>) observed.get(0).goals[0].properties.get("items")).isEmpty());
+		assertEquals(Arrays.asList("sku1"), items);
+		assertEquals(items, observed.get(1).goals[0].properties.get("items"));
+		assertEquals("west", ((Map<?, ?>) observed.get(1).attributes[0].value).get("region"));
+		assertEquals(0, context.getPendingCount());
+	}
+
+	@Test
+	void customWriterKeepsOriginalObjectsAndEncoding() throws Exception {
+		final HTTPClient http = mock(HTTPClient.class);
+		final HTTPClient.Response accepted = mock(HTTPClient.Response.class);
+		when(accepted.getStatusCode()).thenReturn(200);
+		final List<byte[]> requests = new ArrayList<>();
+		when(http.put(any(), any(), any(), any())).thenAnswer(invocation -> {
+			requests.add(invocation.getArgument(3));
+			return CompletableFuture.completedFuture(accepted);
+		});
+		final com.fasterxml.jackson.databind.ObjectWriter writer = mock(
+				com.fasterxml.jackson.databind.ObjectWriter.class);
+		final byte[] encoded = new byte[]{9, 8, 7};
+		final AtomicReference<PublishEvent> supplied = new AtomicReference<>();
+		when(writer.writeValueAsBytes(any())).thenAnswer(invocation -> {
+			supplied.set(invocation.getArgument(0));
+			return encoded;
+		});
+		eventHandler = new DefaultContextEventHandler(Client.create(ClientConfig.create()
+				.setEndpoint("https://localhost/v1").setAPIKey("key").setApplication("app").setEnvironment("dev")
+				.setExecutor(Runnable::run).setContextEventSerializer(new DefaultContextEventSerializer(writer)),
+				http));
+		final Context context = createReadyContext();
+		final Object value = new Object();
+		context.setAttribute("custom", value);
+		context.track("goal", mapOf("custom", value));
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		assertSame(value, supplied.get().attributes[0].value);
+		assertSame(value, supplied.get().goals[0].properties.get("custom"));
+		assertEquals(1, requests.size());
+		assertArrayEquals(encoded, requests.get(0));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"put", "entry", "nested", "oversized", "oversizedIterator", "unchanged", "iterable"})
+	void forwardingRetryUsesCorrectedPropertiesAndReplaysUnchangedItems(String action) throws Exception {
+		final List<String> requests = new ArrayList<>();
+		final boolean oversized = action.startsWith("oversized");
+		final ContextEventHandler delegate = recordingHandler(requests, false, oversized ? 200 : 413, 200);
+		final List<PublishEvent> attempts = new ArrayList<>();
+		eventHandler = (context, event) -> {
+			attempts.add(event);
+			if (attempts.size() == 2) {
+				final Map<String, Object> properties = event.goals[0].properties;
+				if (action.equals("entry")) {
+					properties.entrySet().iterator().next().setValue("corrected");
+				} else if (action.equals("nested")) {
+					((Map<?, ?>) properties.get("items")).clear();
+				} else if (!action.equals("unchanged")) {
+					properties.put("items", "corrected");
+				}
+			}
+			return delegate.publish(context, event);
+		};
+		final Context context = createReadyContext();
+		final char[] padding = new char[oversized ? 10 * 1024 * 1024 : 0];
+		Arrays.fill(padding, 'a');
+		final Iterator<String> keep = Arrays.asList("sku2").iterator();
+		final Iterable<String> iterable = () -> keep;
+		final List<String> cart = Arrays.asList("sku1", new String(padding));
+		final Object items = action.equals("oversizedIterator") ? cart.iterator() : cart;
+		context.track("cart", mapOf("items", action.equals("nested") ? mapOf("id", "sku1") : items,
+				"keep", action.equals("iterable") ? iterable : keep));
+		assertThrows(ExecutionException.class, () -> context.publishAsync().get(10, TimeUnit.SECONDS));
+		assertEquals(1, context.getPendingCount());
+		context.publishAsync().get(10, TimeUnit.SECONDS);
+		assertEquals(2, attempts.size());
+		assertEquals(oversized ? 1 : 2, requests.size());
+		final String accepted = requests.get(requests.size() - 1);
+		assertTrue(accepted.contains("\"keep\":[\"sku2\"]"));
+		assertEquals(action.equals("unchanged"), accepted.contains("sku1"), accepted);
+		if (!action.equals("unchanged")) {
+			assertTrue(accepted.contains(action.equals("nested") ? "\"items\":{}" : "\"items\":\"corrected\""));
+		}
+		assertEquals(0, context.getPendingCount());
 	}
 
 	@Test

@@ -16,12 +16,18 @@ import com.absmartly.sdk.json.PublishEvent;
 public class DefaultContextEventSerializer implements ContextEventSerializer {
 	private static final Logger log = LoggerFactory.getLogger(DefaultContextEventSerializer.class);
 
+	private static final ObjectWriter DEFAULT_WRITER = new ObjectMapper().writerFor(PublishEvent.class);
+
 	public DefaultContextEventSerializer() {
-		this(false);
+		this(DEFAULT_WRITER);
+	}
+
+	boolean usesDefaultWriter() {
+		return writer_ == DEFAULT_WRITER || bounded_;
 	}
 
 	DefaultContextEventSerializer(boolean bounded) {
-		this.writer_ = (bounded ? PublishSizeLimit.mapper() : new ObjectMapper()).writerFor(PublishEvent.class);
+		this.writer_ = bounded ? PublishSizeLimit.mapper().writerFor(PublishEvent.class) : DEFAULT_WRITER;
 		this.bounded_ = bounded;
 	}
 
@@ -36,7 +42,7 @@ public class DefaultContextEventSerializer implements ContextEventSerializer {
 			if (!bounded_) {
 				return writer_.writeValueAsBytes(event);
 			}
-			PublishSizeLimit.prepare(event.goals);
+			PublishSizeLimit.prepare(event.goals, false);
 			return PublishSizeLimit.encode(writer_, event, true);
 		} catch (IOException e) {
 			log.error("Failed to serialize publish event: {}", e.getMessage(), e);

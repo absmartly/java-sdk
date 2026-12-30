@@ -16,5 +16,9 @@ public class DefaultContextEventHandler implements ContextEventHandler {
 		return context.hasCustomEventHandler() ? client_.publish(event, true) : client_.publish(event);
 	}
 
+	boolean usesDefaultSerializer() {
+		return client_.usesDefaultSerializer();
+	}
+
 	private final Client client_;
 }

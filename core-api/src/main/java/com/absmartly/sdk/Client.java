@@ -76,7 +76,7 @@ public class Client implements Closeable {
 			deserializer_ = new DefaultContextDataDeserializer();
 		}
 
-		if (serializer_ == null) {
+		if (serializer_ == null || usesDefaultSerializer()) {
 			serializer_ = new DefaultContextEventSerializer(true);
 		}
 
@@ -157,11 +157,17 @@ public class Client implements Closeable {
 		}
 	}
 
-	CompletableFuture<Void> publish(@Nonnull final PublishEvent event) {
-		return publish(event, singleton(event));
+	boolean usesDefaultSerializer() {
+		return serializer_.getClass() == DefaultContextEventSerializer.class
+				&& ((DefaultContextEventSerializer) serializer_).usesDefaultWriter();
 	}
 
-	CompletableFuture<Void> publish(@Nonnull final PublishEvent event, final boolean useFullLimit) {
+	CompletableFuture<Void> publish(@Nonnull final PublishEvent event) {
+		return publish(event, false);
+	}
+
+	CompletableFuture<Void> publish(@Nonnull final PublishEvent event, final boolean forwarding) {
+		final boolean useFullLimit = forwarding || singleton(event);
 		final CompletableFuture<Void> publishFuture = Futures.incomplete();
 		final Executor executor = executor_ != null ? executor_ : AsyncExecutor.get();
 
@@ -169,6 +175,9 @@ public class Client implements Closeable {
 				.supplyAsync(new Supplier<byte[]>() {
 					@Override
 					public byte[] get() {
+						if (forwarding && usesDefaultSerializer()) {
+							PublishSizeLimit.prepare(event.goals, true);
+						}
 						final byte[] bytes = serializer_.serialize(event);
 						if (bytes == null) {
 							throw new IllegalStateException("Failed to serialize publish request");

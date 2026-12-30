@@ -1173,6 +1173,10 @@ public class Context implements Closeable {
 		}
 
 		private void start() {
+			if (builtInPublisher_ && snapshot.attributes != null
+					&& ((DefaultContextEventHandler) eventHandler_).usesDefaultSerializer()) {
+				attributeReplay_.prepare(snapshot.attributes);
+			}
 			maxCount = builtInPublisher_ ? Math.max(1, 9000 / Math.max(1, snapshot.units.length)) : total;
 			remoteLimit = maxCount;
 			width = reservedRetry ? 1 : maxCount;
@@ -1182,9 +1186,6 @@ public class Context implements Closeable {
 		}
 
 		private PublishEvent batch() {
-			if (width == total) {
-				return snapshot;
-			}
 			final PublishEvent part = new PublishEvent();
 			part.hashed = snapshot.hashed;
 			part.units = new Unit[snapshot.units.length];
@@ -1229,7 +1230,7 @@ public class Context implements Closeable {
 								@Override
 								public void run() {
 									try {
-										PublishSizeLimit.release(part.goals);
+										PublishSizeLimit.release(part, width < total && eventLogger_ != null);
 										inPublishCallback_.set(ContextEventLogger.EventType.Publish);
 										logEvent(ContextEventLogger.EventType.Publish, part);
 									} catch (Throwable ignored) {} finally {
@@ -1342,6 +1343,9 @@ public class Context implements Closeable {
 		}
 
 		private void finish(Throwable failure) {
+			if (builtInPublisher_ && snapshot.attributes != null) {
+				attributeReplay_.finish(snapshot.attributes);
+			}
 			if (failure == null) {
 				settlePublish(result, null);
 				return;
@@ -2984,6 +2988,7 @@ public class Context implements Closeable {
 	private final ArrayList<Exposure> exposures_ = new ArrayList<Exposure>();
 	private final ArrayList<GoalAchievement> achievements_ = new ArrayList<GoalAchievement>();
 
+	private final PublishSizeLimit.Replay attributeReplay_ = new PublishSizeLimit.Replay();
 	private final List<Attribute> attributes_ = new ArrayList<Attribute>();
 	private final Map<String, Integer> overrides_;
 	private final Map<String, Integer> cassignments_;

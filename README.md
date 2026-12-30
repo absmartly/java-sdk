@@ -464,6 +464,14 @@ with the remaining deferred events.
 A custom `ContextEventHandler` receives the entire snapshot once per publish, as in previous versions.
 It controls its own request limits and retries. If it forwards the snapshot to `DefaultContextEventHandler`,
 the client accepts requests up to 10 MiB. The SDK keeps the whole snapshot pending if the handler fails.
+Replacing the outgoing goals or exposures array does not replace the retry queue. A forwarding handler
+can change goal properties before retrying. The default writer reads the edited map and reuses the data
+from unchanged iterators.
+
+The default serializer, including an explicitly configured `new DefaultContextEventSerializer()`, captures
+complex attribute values once per publish. Split publish notifications contain separate JSON copies of complex
+attributes and goal properties, so changing one notification cannot change the next request.
+Custom serializers and supplied Jackson writers still control how they encode the original values.
 
 With the built-in publisher, concurrent calls share one follow-up request sequence for new events.
 If the initial context load fails, a publish already in progress and its previously requested follow-up can

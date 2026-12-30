@@ -3,18 +3,27 @@ package com.absmartly.sdk.internal;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.AbstractMap;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 
 import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.databind.BeanDescription;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectWriter;
+import com.fasterxml.jackson.databind.SerializationConfig;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.databind.ser.BeanSerializerModifier;
+import com.fasterxml.jackson.databind.ser.impl.IteratorSerializer;
+import com.fasterxml.jackson.databind.ser.std.IterableSerializer;
 
 import com.absmartly.sdk.java.nio.charset.StandardCharsets;
+import com.absmartly.sdk.json.Attribute;
 import com.absmartly.sdk.json.GoalAchievement;
+import com.absmartly.sdk.json.PublishEvent;
 
 public final class PublishSizeLimit extends RuntimeException {
 	private static final long serialVersionUID = 1L;
@@ -27,6 +36,9 @@ public final class PublishSizeLimit extends RuntimeException {
 		return (singleton ? 10 : 9) * 1024 * 1024;
 	}
 
+	private static final ObjectMapper PLAIN = new ObjectMapper();
+	private static final ObjectWriter WRITER = PLAIN.writer();
+
 	public static ObjectMapper mapper() {
 		final SimpleModule module = new SimpleModule();
 		module.addSerializer(GoalProperties.class, new JsonSerializer<GoalProperties>() {
@@ -36,10 +48,21 @@ public final class PublishSizeLimit extends RuntimeException {
 				generator.writeRawValue(value.json());
 			}
 		});
+		module.addSerializer(Captured.class, new JsonSerializer<Captured>() {
+			@Override
+			public void serialize(Captured value, JsonGenerator generator, SerializerProvider provider)
+					throws IOException {
+				generator.writeRawValue(value.json());
+			}
+		});
 		return new ObjectMapper().registerModule(module);
 	}
 
-	public static void prepare(GoalAchievement[] goals) {
+	private static boolean complex(Object value) {
+		return value != null && !(value instanceof String) && !(value instanceof Boolean) && !(value instanceof Number);
+	}
+
+	public static void prepare(GoalAchievement[] goals, boolean forwarding) {
 		if (goals == null) {
 			return;
 		}
@@ -48,33 +71,143 @@ public final class PublishSizeLimit extends RuntimeException {
 				continue;
 			}
 			for (Object value : goal.properties.values()) {
-				if (value != null && !(value instanceof String) && !(value instanceof Boolean)
-						&& !(value instanceof Number)) {
-					goal.properties = new GoalProperties(goal.properties);
+				if (complex(value)) {
+					goal.properties = new GoalProperties(goal.properties, forwarding);
 					break;
 				}
 			}
 		}
 	}
 
-	public static void release(GoalAchievement[] goals) {
-		if (goals != null) {
-			for (GoalAchievement goal : goals) {
+	public static void release(PublishEvent part, boolean split) throws IOException {
+		if (part.attributes != null) {
+			for (Attribute attr : part.attributes) {
+				if (attr.value instanceof Captured) {
+					final Captured value = (Captured) attr.value;
+					attr.value = split ? PLAIN.readValue(value.json(), Object.class) : value.source;
+				}
+			}
+		}
+		if (part.goals != null) {
+			for (GoalAchievement goal : part.goals) {
 				if (goal != null && goal.properties instanceof GoalProperties) {
-					goal.properties = ((GoalProperties) goal.properties).source;
+					final GoalProperties properties = (GoalProperties) goal.properties;
+					goal.properties = split
+							? PLAIN.<Map<String, Object>> readValue(properties.json(), PLAIN.getTypeFactory()
+									.constructMapType(Map.class, String.class, Object.class))
+							: properties.source;
 				}
 			}
 		}
 	}
 
-	private static final class GoalProperties extends AbstractMap<String, Object> {
-		private final Map<String, Object> source;
-		private static final ObjectWriter WRITER = new ObjectMapper().writer();
+	public static final class Replay {
+		private static final ObjectWriter REPLAY_WRITER = replayWriter();
+		private IdentityHashMap<Object, Captured> iterators;
+		private IdentityHashMap<Object, Captured> used;
+
+		private static ObjectWriter replayWriter() {
+			final SimpleModule module = new SimpleModule();
+			final JsonSerializer<Object> sequence = new JsonSerializer<Object>() {
+				@Override
+				public void serialize(Object value, JsonGenerator generator, SerializerProvider provider)
+						throws IOException {
+					final Replay replay = (Replay) provider.getAttribute(Replay.class);
+					final Object cursor = value instanceof Iterator ? value : ((Iterable<?>) value).iterator();
+					generator.writeRawValue(replay.capture(cursor).json());
+				}
+			};
+			module.setSerializerModifier(new BeanSerializerModifier() {
+				@Override
+				public JsonSerializer<?> modifySerializer(SerializationConfig config, BeanDescription bean,
+						JsonSerializer<?> serializer) {
+					return serializer instanceof IteratorSerializer || serializer instanceof IterableSerializer
+							? sequence
+							: serializer;
+				}
+			});
+			return new ObjectMapper().registerModule(module).writer();
+		}
+
+		private Captured capture(Object iterator) {
+			if (used == null) {
+				used = new IdentityHashMap<Object, Captured>();
+			}
+			Captured value = iterators == null ? null : iterators.get(iterator);
+			if (value == null) {
+				value = used.get(iterator);
+			}
+			if (value == null) {
+				value = new Captured(iterator, WRITER);
+			}
+			used.put(iterator, value);
+			return value;
+		}
+
+		public void finish(Attribute[] attributes) {
+			for (Attribute attr : attributes) {
+				if (attr.value instanceof Captured && ((Captured) attr.value).json == null) {
+					return;
+				}
+			}
+			commit();
+		}
+
+		private void commit() {
+			iterators = used;
+			used = null;
+		}
+
+		private ObjectWriter writer() {
+			return REPLAY_WRITER.withAttribute(Replay.class, this);
+		}
+
+		public void prepare(Attribute[] attributes) {
+			for (int i = 0; i < attributes.length; i++) {
+				final Attribute attr = attributes[i];
+				if (complex(attr.value)) {
+					attributes[i] = new Attribute(attr.name, new Captured(attr.value, writer()), attr.setAt);
+				}
+			}
+		}
+	}
+
+	private static final class Captured {
+		private final Object source;
+		private final ObjectWriter writer;
 		private String json;
 		private boolean oversized;
 
-		GoalProperties(Map<String, Object> source) {
+		Captured(Object source, ObjectWriter writer) {
 			this.source = source;
+			this.writer = writer;
+		}
+
+		private String json() throws IOException {
+			if (oversized) {
+				throw new PublishSizeLimit();
+			}
+			if (json == null) {
+				try {
+					json = new String(encode(writer, source, true), StandardCharsets.UTF_8);
+				} catch (PublishSizeLimit failure) {
+					oversized = true;
+					throw failure;
+				}
+			}
+			return json;
+		}
+	}
+
+	private static final class GoalProperties extends AbstractMap<String, Object> {
+		private final Map<String, Object> source;
+		private final Captured snapshot;
+		private final Replay replay;
+
+		GoalProperties(Map<String, Object> source, boolean forwarding) {
+			this.source = source;
+			snapshot = forwarding ? null : new Captured(source, WRITER);
+			replay = forwarding ? new Replay() : null;
 		}
 
 		@Override
@@ -88,18 +221,12 @@ public final class PublishSizeLimit extends RuntimeException {
 		}
 
 		private String json() throws IOException {
-			if (oversized) {
-				throw new PublishSizeLimit();
+			if (snapshot != null) {
+				return snapshot.json();
 			}
-			if (json == null) {
-				try {
-					json = new String(encode(WRITER, source, true), StandardCharsets.UTF_8);
-				} catch (PublishSizeLimit failure) {
-					oversized = true;
-					throw failure;
-				}
-			}
-			return json;
+			final String encoded = new String(encode(replay.writer(), source, true), StandardCharsets.UTF_8);
+			replay.commit();
+			return encoded;
 		}
 	}
 
