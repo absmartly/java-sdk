@@ -260,11 +260,6 @@ public final class Context implements AutoCloseable {
 
 	/**
 	 * Adds a listener for this context's events; the client's listeners receive them too, after this context's.
-	 * Listeners are called synchronously, on the thread that raised the event, as 1.x called its ContextEventLogger:
-	 * READY, REFRESH, ERROR and CLOSE after the matching future completes, so a listener may wait on it. A slow
-	 * listener slows the call that raised the event. A listener added from inside a callback may or may not receive the
-	 * event being delivered; it receives every event raised after the callback returns. Close the returned subscription
-	 * to remove the listener.
 	 */
 	public Subscription onEvent(final EventListener listener) {
 		return events_.addListener(listener);
@@ -1403,7 +1398,7 @@ public final class Context implements AutoCloseable {
 			remaining.andNot(previous);
 			freshStart = goalsFirst ? exposureCount : 0;
 			offset = freshStart;
-			if (turn >= 0 && !previous.isEmpty()) {
+			if (turn >= 0) {
 				final boolean both = deferredExposures > 0 && deferredGoals > 0;
 				final boolean goal = deferredExposures == 0 || (both && turn % 2 == 0);
 				final int cursor = both ? turn / 2 : turn;
@@ -1451,6 +1446,7 @@ public final class Context implements AutoCloseable {
 					return;
 				}
 				final PublishPayload part = batch();
+				PublishSizeLimit.prepare(part.goals);
 				part.encoded = Json.encodePublish(part, width == 1);
 				eventHandler_.publish(Context.this, part).handle(new BiFunction<Void, Throwable, Void>() {
 					@Override
@@ -1462,6 +1458,7 @@ public final class Context implements AutoCloseable {
 								@Override
 								public void run() {
 									try {
+										PublishSizeLimit.release(part.goals);
 										inPublishCallback_.set(ContextEventLogger.EventType.Publish);
 										logEvent(ContextEventLogger.EventType.Publish, part);
 									} catch (Throwable ignored) {} finally {
@@ -1527,11 +1524,10 @@ public final class Context implements AutoCloseable {
 			}
 			remaining.clear(offset);
 			rejected.set(offset++);
-			if (remote && ++consecutiveRejections >= 2) {
+			if (++consecutiveRejections >= 2) {
 				finish(firstRejection);
 				return;
 			}
-			width = 1;
 			next();
 		}
 
@@ -2799,13 +2795,7 @@ public final class Context implements AutoCloseable {
 						timeout_ = scheduler_.schedule(new Runnable() {
 							@Override
 							public void run() {
-								Context.this.flush(null, true).exceptionally(new Function<Throwable, Void>() {
-									@Override
-									public Void apply(Throwable exception) {
-										Context.this.logError(exception);
-										return null;
-									}
-								});
+								Context.this.flush(null, true);
 							}
 						}, publishDelay_, TimeUnit.MILLISECONDS);
 					}

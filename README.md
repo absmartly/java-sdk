@@ -305,11 +305,12 @@ The SDK sends large queues as sequential requests. It targets 9 MiB of UTF-8 JSO
 9,000 messages, counting each event once per unit. A single event can use the full 10 MiB body limit.
 If the collector replies with HTTP 413, the SDK tries smaller batches. It keeps an event that cannot fit
 on its own pending, reports a failed publish and lets other events through. Later publishes favour new and untried events.
-If these also receive a 413, the next publish reserves a turn for a previously rejected event.
+If these also exceed a local or remote size limit, the next publish reserves a turn for a previously rejected event.
 This can change delivery order.
-Two consecutive single-event 413 responses stop that publish attempt. After the first remote 413 the SDK
-makes at most 32 more batch attempts per publish. If any events remain, the publish fails. Several publishes
-may be needed to reach all deliverable events. Interrupted retries resume with the remaining deferred events.
+Two consecutive single-event size failures stop that publish attempt, including local encoding limits.
+After the first remote 413 the SDK makes at most 32 more batch attempts per publish. If any events remain,
+the publish fails. Several publishes may be needed to reach all deliverable events. Interrupted retries resume
+with the remaining deferred events.
 
 With the built-in publisher, concurrent calls share one follow-up request sequence for new events.
 If a timer fires during a publish that fails, new events get one more automatic attempt after the publish delay.
@@ -372,6 +373,8 @@ slow listener slows the call that raised the event (`treatment`, `track`, a publ
 an exception a listener throws is logged and ignored. `ReadyEvent`, `RefreshEvent`, `CloseEvent` and the `ErrorEvent`
 of a failed load or refresh reach listeners after the matching future (`readyAsync()`, `refreshAsync()`,
 `closeAsync()`) completes and its continuations have run, so a listener may wait on that future.
+A failed publish emits one `ErrorEvent` before the publish future completes, including when a timer started it.
+Do not wait for the publish future inside that listener.
 
 **Streams** (`client.events()`, `context.events()`) are a best-effort, asynchronous
 `java.util.concurrent.Flow.Publisher<ContextEvent>`, delivered on the client's executor, or on the SDK's own pool when
