@@ -18,7 +18,7 @@ public final class Json {
 
 	private static final ObjectMapper MAPPER = JsonMapperUtils.createStandardObjectMapper();
 	private static final ObjectReader CONTEXT_READER = MAPPER.readerFor(ContextPayload.class);
-	private static final ObjectMapper WRITER_MAPPER = new ObjectMapper();
+	private static final ObjectMapper WRITER_MAPPER = PublishSizeLimit.mapper();
 	private static final ObjectWriter WRITER = WRITER_MAPPER.writer();
 
 	public static ContextPayload decodeContext(final byte[] bytes) {
