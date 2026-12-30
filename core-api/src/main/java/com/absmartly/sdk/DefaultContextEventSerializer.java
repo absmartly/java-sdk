@@ -37,7 +37,7 @@ public class DefaultContextEventSerializer implements ContextEventSerializer {
 				return writer_.writeValueAsBytes(event);
 			}
 			PublishSizeLimit.prepare(event.goals);
-			return PublishSizeLimit.encode(writer_, event, Client.singleton(event));
+			return PublishSizeLimit.encode(writer_, event, true);
 		} catch (IOException e) {
 			log.error("Failed to serialize publish event: {}", e.getMessage(), e);
 			return null;

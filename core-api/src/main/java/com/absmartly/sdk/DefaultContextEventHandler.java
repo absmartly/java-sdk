@@ -13,7 +13,7 @@ public class DefaultContextEventHandler implements ContextEventHandler {
 
 	@Override
 	public CompletableFuture<Void> publish(@Nonnull final Context context, @Nonnull final PublishEvent event) {
-		return client_.publish(event);
+		return context.hasCustomEventHandler() ? client_.publish(event, true) : client_.publish(event);
 	}
 
 	private final Client client_;

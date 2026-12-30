@@ -833,6 +833,10 @@ public class Context implements Closeable {
 		}
 	}
 
+	boolean hasCustomEventHandler() {
+		return !builtInPublisher_;
+	}
+
 	public int getPendingCount() {
 		return pendingCount_.get();
 	}

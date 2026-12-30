@@ -462,7 +462,8 @@ the publish fails. Several publishes may be needed to reach all deliverable even
 with the remaining deferred events.
 
 A custom `ContextEventHandler` receives the entire snapshot once per publish, as in previous versions.
-It controls its own request limits and retries. The SDK keeps the whole snapshot pending if the handler fails.
+It controls its own request limits and retries. If it forwards the snapshot to `DefaultContextEventHandler`,
+the client accepts requests up to 10 MiB. The SDK keeps the whole snapshot pending if the handler fails.
 
 With the built-in publisher, concurrent calls share one follow-up request sequence for new events.
 If a timer fires during a publish that fails, new events get one more automatic attempt after the publish delay.

@@ -202,6 +202,46 @@ class ContextTest extends TestUtils {
 	}
 
 	@Test
+	void customHandlerCanForwardASingleSnapshotUpToTheCollectorLimit() {
+		final HTTPClient http = mock(HTTPClient.class);
+		final HTTPClient.Response accepted = mock(HTTPClient.Response.class);
+		when(accepted.getStatusCode()).thenReturn(200);
+		final List<Integer> sizes = new ArrayList<>();
+		when(http.put(any(), any(), any(), any())).thenAnswer(invocation -> {
+			sizes.add(((byte[]) invocation.getArgument(3)).length);
+			return sizes.size() == 1 ? failedFuture(new RuntimeException("offline"))
+					: CompletableFuture.completedFuture(accepted);
+		});
+		final ContextEventHandler delegate = new DefaultContextEventHandler(Client.create(
+				ClientConfig.create().setEndpoint("https://localhost/v1")
+						.setAPIKey("key").setApplication("app").setEnvironment("dev").setExecutor(Runnable::run),
+				http));
+		final List<Integer> snapshots = new ArrayList<>();
+		eventHandler = (context, event) -> {
+			snapshots.add(event.goals.length);
+			return delegate.publish(context, event);
+		};
+		final Context context = createReadyContext();
+		final char[] padding = new char[9 * 1024 * 1024];
+		Arrays.fill(padding, 'a');
+		context.track("first", mapOf("value", new String(padding)));
+		context.track("second", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertEquals(2, context.getPendingCount());
+		assertEquals(1, sizes.size());
+		context.publish();
+		assertEquals(Arrays.asList(2, 2), snapshots);
+		assertEquals(2, sizes.size());
+		assertTrue(sizes.stream().allMatch(size -> size > 9 * 1024 * 1024 && size <= 10 * 1024 * 1024));
+		assertEquals(0, context.getPendingCount());
+		context.track("third", mapOf("value", new String(padding)));
+		context.track("fourth", mapOf("value", new String(padding)));
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertEquals(2, sizes.size());
+		assertEquals(2, context.getPendingCount());
+	}
+
+	@Test
 	void customHandlerRejectionDoesNotSplitTheSnapshot() {
 		final Context context = createReadyContext();
 		final CompletableFuture<Void> rejected = rejectedPublish();

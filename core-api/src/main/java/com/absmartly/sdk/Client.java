@@ -144,7 +144,7 @@ public class Client implements Closeable {
 		return dataFuture;
 	}
 
-	static boolean singleton(PublishEvent event) {
+	private static boolean singleton(PublishEvent event) {
 		return (event.goals == null ? 0 : event.goals.length)
 				+ (event.exposures == null ? 0 : event.exposures.length) == 1;
 	}
@@ -158,6 +158,10 @@ public class Client implements Closeable {
 	}
 
 	CompletableFuture<Void> publish(@Nonnull final PublishEvent event) {
+		return publish(event, singleton(event));
+	}
+
+	CompletableFuture<Void> publish(@Nonnull final PublishEvent event, final boolean useFullLimit) {
 		final CompletableFuture<Void> publishFuture = Futures.incomplete();
 		final Executor executor = executor_ != null ? executor_ : AsyncExecutor.get();
 
@@ -169,7 +173,7 @@ public class Client implements Closeable {
 						if (bytes == null) {
 							throw new IllegalStateException("Failed to serialize publish request");
 						}
-						if (bytes.length > PublishSizeLimit.bytes(singleton(event))) {
+						if (bytes.length > PublishSizeLimit.bytes(useFullLimit)) {
 							throw new PublishSizeLimit();
 						}
 						return bytes;
