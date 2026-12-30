@@ -473,7 +473,7 @@ The built-in publisher captures complex attribute values once per publish when u
 including an explicitly configured `new DefaultContextEventSerializer()`. Split publish notifications with this
 serializer contain separate JSON copies of complex attributes and goal properties, so changing one
 notification cannot change the next request. Jackson still controls the encoding of annotated bean fields.
-Use repeatable values for bean fields and for attributes passed to a custom handler.
+Use repeatable values for bean fields, polymorphic sequences and attributes passed to a custom handler.
 Custom serializers and supplied Jackson writers still control how they encode the original values.
 
 With the built-in publisher, concurrent calls share one follow-up request sequence for new events.

@@ -11,6 +11,7 @@ import java.util.Set;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.BeanDescription;
 import com.fasterxml.jackson.databind.BeanProperty;
+import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -19,6 +20,7 @@ import com.fasterxml.jackson.databind.SerializationConfig;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.databind.ser.BeanSerializerModifier;
+import com.fasterxml.jackson.databind.ser.ContainerSerializer;
 import com.fasterxml.jackson.databind.ser.ContextualSerializer;
 import com.fasterxml.jackson.databind.ser.impl.IteratorSerializer;
 import com.fasterxml.jackson.databind.ser.std.IterableSerializer;
@@ -127,16 +129,23 @@ public final class PublishSizeLimit extends RuntimeException {
 		private IdentityHashMap<Object, Captured> used;
 
 		private static final class Sequence extends JsonSerializer<Object> implements ContextualSerializer {
-			private final JsonSerializer<?> original;
+			private final ContainerSerializer<?> original;
+			private final JavaType type;
 
-			Sequence(JsonSerializer<?> original) {
+			Sequence(ContainerSerializer<?> original, JavaType type) {
+				this.type = type;
 				this.original = original;
 			}
 
 			@Override
 			public JsonSerializer<?> createContextual(SerializerProvider provider, BeanProperty property)
 					throws JsonMappingException {
-				return property == null ? this : provider.handleSecondaryContextualization(original, property);
+				final JavaType element = original.getContentType();
+				if (property != null || provider.findTypeSerializer(type) != null
+						|| (element != null && provider.findTypeSerializer(element) != null)) {
+					return provider.handleSecondaryContextualization(original, property);
+				}
+				return this;
 			}
 
 			@Override
@@ -155,7 +164,7 @@ public final class PublishSizeLimit extends RuntimeException {
 				public JsonSerializer<?> modifySerializer(SerializationConfig config, BeanDescription bean,
 						JsonSerializer<?> serializer) {
 					return serializer instanceof IteratorSerializer || serializer instanceof IterableSerializer
-							? new Sequence(serializer)
+							? new Sequence((ContainerSerializer<?>) serializer, bean.getType())
 							: serializer;
 				}
 			});

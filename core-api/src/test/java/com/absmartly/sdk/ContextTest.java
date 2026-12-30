@@ -40,12 +40,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 
@@ -516,19 +518,31 @@ class ContextTest extends TestUtils {
 		}
 	}
 
+	static final class Carts implements Iterable<Cart> {
+		@Override
+		public Iterator<Cart> iterator() {
+			return Arrays.asList(new Cart()).iterator();
+		}
+	}
+
+	static Object[][] typedAttributes() {
+		return new Object[][]{{new Cart()}, {new Items()}, {new Carts()}, {new Items[]{new Items()}}};
+	}
+
 	@ParameterizedTest
-	@ValueSource(booleans = {false, true})
-	void attributeRetryPreservesJacksonFieldSettingsAndTypeIds(boolean iterable) throws Exception {
+	@MethodSource("typedAttributes")
+	void attributeRetryPreservesJacksonFieldSettingsAndTypeIds(Object value) throws Exception {
 		final List<String> requests = new ArrayList<>();
 		eventHandler = recordingHandler(requests, false, 401, 200);
 		final Context context = createReadyContext();
-		context.setAttribute("cart", iterable ? new Items() : new Cart());
+		final String expected = new ObjectMapper().writeValueAsString(new Attribute("cart", value, clock.millis()));
+		context.setAttribute("cart", value);
 		context.track("checkout", null);
 		assertThrows(ExecutionException.class, () -> context.publishAsync().get(5, TimeUnit.SECONDS));
 		context.publishAsync().get(5, TimeUnit.SECONDS);
 		assertEquals(2, requests.size());
 		for (String body : requests) {
-			assertTrue(body.contains(iterable ? "\"value\":[42]" : "\"value\":{\"ids\":[\"42\"]}"), body);
+			assertTrue(body.contains(expected), body);
 		}
 	}
 
