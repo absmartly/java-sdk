@@ -1235,6 +1235,9 @@ public final class Context implements AutoCloseable {
 				if (followUp_ != null) {
 					return callerFuture(followUp_);
 				}
+				if (reportingPublishError_) {
+					return callerFuture(publishing_);
+				}
 				exposures_.clear();
 				achievements_.clear();
 				pendingCount_.set(0);
@@ -1336,6 +1339,7 @@ public final class Context implements AutoCloseable {
 			automaticFollowUp_ = false;
 			publishing_ = next;
 			scheduledPublish_ = next != null;
+			reportingPublishError_ = false;
 		} finally {
 			eventLock_.unlock();
 		}
@@ -1596,6 +1600,7 @@ public final class Context implements AutoCloseable {
 				exposures_.addAll(0, exposures);
 				achievements_.addAll(0, goals);
 				pendingCount_.addAndGet(exposures.size() + goals.size());
+				reportingPublishError_ = publishing_ != null;
 			} finally {
 				eventLock_.unlock();
 			}
@@ -3215,6 +3220,7 @@ public final class Context implements AutoCloseable {
 	private CompletableFuture<Void> errorRetry_;
 	private boolean automaticFollowUp_;
 	private boolean scheduledPublish_;
+	private boolean reportingPublishError_;
 	private int resume_;
 	private boolean priorityRetry_;
 	private int retryTurn_;
