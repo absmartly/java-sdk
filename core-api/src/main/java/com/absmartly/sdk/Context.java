@@ -1425,14 +1425,21 @@ public final class Context implements AutoCloseable {
 		}
 
 		private PublishPayload batch() {
-			if (width == total) {
-				return snapshot;
-			}
 			final PublishPayload part = new PublishPayload();
 			part.hashed = snapshot.hashed;
-			part.units = snapshot.units;
+			part.units = new Unit[snapshot.units.length];
+			for (int i = 0; i < snapshot.units.length; i++) {
+				final Unit unit = snapshot.units[i];
+				part.units[i] = new Unit(unit.type, unit.uid);
+			}
 			part.publishedAt = snapshot.publishedAt;
-			part.attributes = snapshot.attributes;
+			if (snapshot.attributes != null) {
+				part.attributes = new AttributePayload[snapshot.attributes.length];
+				for (int i = 0; i < snapshot.attributes.length; i++) {
+					final AttributePayload attr = snapshot.attributes[i];
+					part.attributes[i] = new AttributePayload(attr.name, attr.value, attr.targetValue, attr.setAt);
+				}
+			}
 			final int end = offset + width;
 			if (offset < exposureCount) {
 				part.exposures = Arrays.copyOfRange(snapshot.exposures, offset, Math.min(end, exposureCount));

@@ -220,6 +220,127 @@ class ContextTest extends TestUtils {
 		assertFalse(requests.get(2).contains("goal2999"));
 	}
 
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void replacingHandlerArraysCannotLoseARejectedSnapshot(boolean replaceGoals) throws Exception {
+		final RuntimeException offline = new RuntimeException("offline");
+		final List<String> requests = new ArrayList<>();
+		final ContextEventHandler delegate = recordingHandler(requests, 200);
+		final List<PublishPayload> attempts = new ArrayList<>();
+		eventHandler = (context, event) -> {
+			attempts.add(event);
+			if (attempts.size() == 1) {
+				if (replaceGoals) {
+					event.goals = new GoalAchievement[0];
+				} else {
+					event.exposures = new ExposurePayload[0];
+				}
+				return failedFuture(offline);
+			}
+			return delegate.publish(context, event);
+		};
+		final Context context = createReadyContext();
+		context.treatment("exp_test_ab");
+		context.track("cart", null);
+		final CompletableFuture<Void> failed = context.publishAsync();
+		assertSame(offline, assertThrows(ExecutionException.class, () -> failed.get(5, TimeUnit.SECONDS)).getCause());
+		assertEquals(2, context.pendingEventCount());
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(0, context.pendingEventCount());
+		assertEquals(2, attempts.size());
+		assertEquals(1, requests.size());
+		assertTrue(requests.get(0).contains("\"name\":\"cart\""));
+		assertTrue(requests.get(0).contains("\"name\":\"exp_test_ab\""));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void splitAttributesSurviveConsumptionAndLoggerRedaction(boolean iterator) throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, 200, 401, 200);
+		final List<Object> observed = new ArrayList<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Publish) {
+				final PublishPayload part = (PublishPayload) data;
+				final AttributePayload attr = part.attributes[0];
+				observed.add(attr.value);
+				if (observed.size() == 1) {
+					part.units[0].uid = "REDACTED";
+					attr.value = "REDACTED";
+				}
+			}
+		};
+		final Context context = createReadyContext();
+		context.setAttribute("items", iterator ? Arrays.asList("sku1").iterator() : mapOf("region", "west"));
+		for (int i = 0; i < 3001; i++) {
+			context.track("goal" + i, null);
+		}
+		assertThrows(ExecutionException.class, () -> context.publishAsync().get(10, TimeUnit.SECONDS));
+		assertEquals(1, context.pendingEventCount());
+		context.closeAsync().get(10, TimeUnit.SECONDS);
+		assertEquals(0, context.pendingEventCount());
+		assertEquals(3, requests.size());
+		assertEquals(2, observed.size());
+		for (String body : requests) {
+			assertTrue(body.contains(iterator ? "\"value\":[\"sku1\"]" : "\"value\":{\"region\":\"west\"}"));
+			assertFalse(body.contains("REDACTED"));
+		}
+		assertTrue(requests.get(2).contains("\"name\":\"goal3000\""));
+		assertFalse(requests.get(2).contains("\"name\":\"goal2999\""));
+		if (!iterator) {
+			assertThrows(UnsupportedOperationException.class, () -> ((Map<?, ?>) observed.get(0)).clear());
+			assertEquals(mapOf("region", "west"), observed.get(1));
+			assertEquals(mapOf("region", "west"), context.attribute("items"));
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void defaultEncodingPreservesCartOnLocalAndRemoteSplits(boolean local) throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, local ? 200 : 413, 200, 200);
+		final Context context = createReadyContext();
+		context.track("cart", mapOf("items", Arrays.asList("sku1").iterator()));
+		final char[] padding = new char[local ? 9 * 1024 * 1024 : 0];
+		Arrays.fill(padding, 'a');
+		context.track("padding", mapOf("value", new String(padding)));
+		context.publishAsync().get(10, TimeUnit.SECONDS);
+		assertEquals(local ? 2 : 3, requests.size());
+		assertTrue(requests.get(requests.size() - 2).contains("\"items\":[\"sku1\"]"));
+		assertTrue(requests.get(requests.size() - 1).contains("\"name\":\"padding\""));
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	private ContextEventHandler recordingHandler(List<String> requests, int... statuses) {
+		return new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
+			final int status = statuses[requests.size()];
+			requests.add(new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
+			return CompletableFuture.completedFuture(new Transport.Response(status, "response", null));
+		}, Runnable::run);
+	}
+
+	@Test
+	void forwardingRetryUsesReplacementOfReadOnlyGoalProperties() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		final ContextEventHandler delegate = recordingHandler(requests, 413, 200);
+		eventHandler = (context, event) -> {
+			if (requests.isEmpty()) {
+				assertThrows(UnsupportedOperationException.class,
+						() -> event.goals[0].properties.put("items", "blocked"));
+				event.goals[0].properties = mapOf("items", "corrected");
+			}
+			return delegate.publish(context, event);
+		};
+		final Context context = createReadyContext();
+		context.track("cart", mapOf("items", Arrays.asList("sku1")));
+		assertThrows(ExecutionException.class, () -> context.publishAsync().get(5, TimeUnit.SECONDS));
+		assertEquals(1, context.pendingEventCount());
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		assertTrue(requests.get(0).contains("\"items\":[\"sku1\"]"));
+		assertTrue(requests.get(1).contains("\"items\":\"corrected\""));
+		assertEquals(0, context.pendingEventCount());
+	}
+
 	@Test
 	void oneShotGoalPropertiesSurviveSizeProbesAndRetries() {
 		for (boolean local : new boolean[]{false, true}) {
