@@ -10,6 +10,8 @@ import java.util.Set;
 
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.BeanDescription;
+import com.fasterxml.jackson.databind.BeanProperty;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectWriter;
@@ -17,6 +19,7 @@ import com.fasterxml.jackson.databind.SerializationConfig;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.databind.ser.BeanSerializerModifier;
+import com.fasterxml.jackson.databind.ser.ContextualSerializer;
 import com.fasterxml.jackson.databind.ser.impl.IteratorSerializer;
 import com.fasterxml.jackson.databind.ser.std.IterableSerializer;
 
@@ -82,7 +85,7 @@ public final class PublishSizeLimit extends RuntimeException {
 	public static void release(PublishEvent part, boolean split) throws IOException {
 		if (part.attributes != null) {
 			for (Attribute attr : part.attributes) {
-				if (attr.value instanceof Captured) {
+				if (attr != null && attr.value instanceof Captured) {
 					final Captured value = (Captured) attr.value;
 					attr.value = split ? PLAIN.readValue(value.json(), Object.class) : value.source;
 				}
@@ -106,41 +109,54 @@ public final class PublishSizeLimit extends RuntimeException {
 		private IdentityHashMap<Object, Captured> iterators;
 		private IdentityHashMap<Object, Captured> used;
 
+		private static final class Sequence extends JsonSerializer<Object> implements ContextualSerializer {
+			private final JsonSerializer<?> original;
+
+			Sequence(JsonSerializer<?> original) {
+				this.original = original;
+			}
+
+			@Override
+			public JsonSerializer<?> createContextual(SerializerProvider provider, BeanProperty property)
+					throws JsonMappingException {
+				return property == null ? this : provider.handleSecondaryContextualization(original, property);
+			}
+
+			@Override
+			public void serialize(Object value, JsonGenerator generator, SerializerProvider provider)
+					throws IOException {
+				final Replay replay = (Replay) provider.getAttribute(Replay.class);
+				final Object cursor = value instanceof Iterator ? value : ((Iterable<?>) value).iterator();
+				generator.writeRawValue(replay.capture(value, cursor).json());
+			}
+		}
+
 		private static ObjectWriter replayWriter() {
 			final SimpleModule module = new SimpleModule();
-			final JsonSerializer<Object> sequence = new JsonSerializer<Object>() {
-				@Override
-				public void serialize(Object value, JsonGenerator generator, SerializerProvider provider)
-						throws IOException {
-					final Replay replay = (Replay) provider.getAttribute(Replay.class);
-					final Object cursor = value instanceof Iterator ? value : ((Iterable<?>) value).iterator();
-					generator.writeRawValue(replay.capture(cursor).json());
-				}
-			};
 			module.setSerializerModifier(new BeanSerializerModifier() {
 				@Override
 				public JsonSerializer<?> modifySerializer(SerializationConfig config, BeanDescription bean,
 						JsonSerializer<?> serializer) {
 					return serializer instanceof IteratorSerializer || serializer instanceof IterableSerializer
-							? sequence
+							? new Sequence(serializer)
 							: serializer;
 				}
 			});
 			return new ObjectMapper().registerModule(module).writer();
 		}
 
-		private Captured capture(Object iterator) {
+		private Captured capture(Object sequence, Object iterator) {
 			if (used == null) {
 				used = new IdentityHashMap<Object, Captured>();
 			}
-			Captured value = iterators == null ? null : iterators.get(iterator);
-			if (value == null) {
-				value = used.get(iterator);
+			Captured value = used.get(sequence);
+			if (value == null && iterators != null) {
+				value = iterators.get(sequence);
 			}
-			if (value == null) {
+			if (value == null || value.source != iterator) {
 				value = new Captured(iterator, WRITER);
 			}
-			used.put(iterator, value);
+			used.put(sequence, value);
 			return value;
 		}
 
@@ -220,7 +236,7 @@ public final class PublishSizeLimit extends RuntimeException {
 			return source.put(key, value);
 		}
 
-		private String json() throws IOException {
+		private synchronized String json() throws IOException {
 			if (snapshot != null) {
 				return snapshot.json();
 			}

@@ -44,6 +44,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 import com.absmartly.sdk.internal.hashing.Hashing;
 import com.absmartly.sdk.java.time.Clock;
 import com.absmartly.sdk.json.Attribute;
@@ -471,6 +475,50 @@ class ContextTest extends TestUtils {
 		assertEquals(items, observed.get(1).goals[0].properties.get("items"));
 		assertEquals("west", ((Map<?, ?>) observed.get(1).attributes[0].value).get("region"));
 		assertEquals(0, context.getPendingCount());
+	}
+
+	@Test
+	void customHandlerClearingAnAttributeStillNotifiesThePublishLogger() throws Exception {
+		final List<PublishEvent> observed = new ArrayList<>();
+		eventHandler = (context, event) -> {
+			event.attributes[0] = null;
+			return CompletableFuture.completedFuture(null);
+		};
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Publish) {
+				observed.add((PublishEvent) data);
+			}
+		};
+		final Context context = createReadyContext();
+		context.setAttribute("private", "value");
+		context.track("accepted", null);
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(0, context.getPendingCount());
+		assertEquals(1, observed.size());
+		assertNull(observed.get(0).attributes[0]);
+		assertEquals("value", context.getAttribute("private"));
+	}
+
+	static final class Cart {
+		@JsonSerialize(contentUsing = ToStringSerializer.class)
+		public Iterable<Integer> ids = () -> Arrays.asList(42).iterator();
+		@JsonInclude(JsonInclude.Include.NON_EMPTY)
+		public Iterator<String> empty = Collections.<String> emptyList().iterator();
+	}
+
+	@Test
+	void splitAttributesRetainJacksonFieldSettingsOnRetry() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, false, 401, 200);
+		final Context context = createReadyContext();
+		context.setAttribute("cart", new Cart());
+		context.track("checkout", null);
+		assertThrows(ExecutionException.class, () -> context.publishAsync().get(5, TimeUnit.SECONDS));
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(2, requests.size());
+		for (String body : requests) {
+			assertTrue(body.contains("\"value\":{\"ids\":[\"42\"]}"), body);
+		}
 	}
 
 	@Test
