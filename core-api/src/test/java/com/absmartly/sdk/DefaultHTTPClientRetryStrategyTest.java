@@ -22,6 +22,10 @@ class DefaultHTTPClientRetryStrategyTest extends TestUtils {
 		final HttpRequest request = SimpleRequestBuilder.get("http://localhost/v1/context").build();
 		final HttpContext context = new BasicHttpContext();
 
+		final HttpRequest put = SimpleRequestBuilder.put("http://localhost/v1/context").build();
+		assertFalse(strategy.retryRequest(put, new java.net.SocketTimeoutException(), 1, context));
+		assertTrue(strategy.retryRequest(put, new ConnectTimeoutException("timeout"), 1, context));
+
 		int i = 1;
 		for (; i <= 7; ++i) {
 			assertTrue(strategy.retryRequest(request, new ConnectTimeoutException("timeout"), i, context));

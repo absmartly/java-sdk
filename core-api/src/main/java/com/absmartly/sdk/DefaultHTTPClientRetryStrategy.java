@@ -22,6 +22,10 @@ public class DefaultHTTPClientRetryStrategy implements HttpRequestRetryStrategy 
 	@Override
 	public boolean retryRequest(final HttpRequest request, final IOException exception, final int execCount,
 			final HttpContext context) {
+		if ("PUT".equals(request.getMethod()) && exception instanceof java.net.SocketTimeoutException
+				&& !(exception instanceof org.apache.hc.client5.http.ConnectTimeoutException)) {
+			return false;
+		}
 		return execCount <= maxRetries_;
 	}
 

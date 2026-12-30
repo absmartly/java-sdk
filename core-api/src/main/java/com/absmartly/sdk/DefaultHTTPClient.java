@@ -30,6 +30,8 @@ import com.absmartly.sdk.internal.ContentEncodings;
 import com.absmartly.sdk.internal.Futures;
 
 public class DefaultHTTPClient implements HTTPClient {
+	private final RequestConfig publishConfig_;
+
 	public static DefaultHTTPClient create(final DefaultHTTPClientConfig config) {
 		return new DefaultHTTPClient(config);
 	}
@@ -53,6 +55,14 @@ public class DefaultHTTPClient implements HTTPClient {
 				.setTlsStrategy(new DefaultClientTlsStrategy(sslContext))
 				.build();
 
+		final RequestConfig requestConfig = RequestConfig.custom()
+				.setContentCompressionEnabled(false)
+				.setConnectionKeepAlive(TimeValue.ofMilliseconds(config.getConnectionKeepAlive()))
+				.setConnectTimeout(Timeout.ofMilliseconds(config.getConnectTimeout()))
+				.setConnectionRequestTimeout(Timeout.ofMilliseconds(config.getConnectionRequestTimeout()))
+				.build();
+		publishConfig_ = RequestConfig.copy(requestConfig).setResponseTimeout(Timeout.ofSeconds(30)).build();
+
 		final CloseableHttpAsyncClient httpClient = HttpAsyncClientBuilder.create()
 				.disableCookieManagement()
 				.evictExpiredConnections()
@@ -61,12 +71,7 @@ public class DefaultHTTPClient implements HTTPClient {
 				.setVersionPolicy(translateVersionPolicy(config.getHTTPVersionPolicy()))
 				// httpclient5 5.6 and later negotiate and decode compression themselves (br only with Brotli4j) unless
 				// this is off. Applications may resolve such a version; the SDK does its own negotiation and decoding.
-				.setDefaultRequestConfig(RequestConfig.custom()
-						.setContentCompressionEnabled(false)
-						.setConnectionKeepAlive(TimeValue.ofMilliseconds(config.getConnectionKeepAlive()))
-						.setConnectTimeout(Timeout.ofMilliseconds(config.getConnectTimeout()))
-						.setConnectionRequestTimeout(Timeout.ofMilliseconds(config.getConnectionRequestTimeout()))
-						.build())
+				.setDefaultRequestConfig(requestConfig)
 				.setRetryStrategy(new DefaultHTTPClientRetryStrategy(config.getMaxRetries(), config.getRetryInterval()))
 				.build();
 
@@ -121,7 +126,9 @@ public class DefaultHTTPClient implements HTTPClient {
 	public CompletableFuture<Response> put(@Nonnull final String url, @Nullable final Map<String, String> query,
 			@Nullable final Map<String, String> headers,
 			@Nonnull byte[] body) {
-		return request(buildRequest(SimpleRequestBuilder.put(url), query, headers, body), false);
+		final SimpleHttpRequest request = buildRequest(SimpleRequestBuilder.put(url), query, headers, body);
+		request.setConfig(publishConfig_);
+		return request(request, false);
 	}
 
 	@Override

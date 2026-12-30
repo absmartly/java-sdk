@@ -6,7 +6,6 @@ import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -681,7 +680,12 @@ public class Context implements Closeable {
 
 		try {
 			eventLock_.lock();
-			checkNotClosed();
+			try {
+				checkNotClosed();
+			} catch (final IllegalStateException error) {
+				assignment.exposureState.compareAndSet(ASSIGNMENT_EXPOSED, ASSIGNMENT_UNEXPOSED);
+				throw error;
+			}
 			pendingCount_.incrementAndGet();
 			exposures_.add(exposure);
 		} finally {
@@ -927,12 +931,19 @@ public class Context implements Closeable {
 	// Do not expose the internal completion gate: completing or cancelling a caller's dependent future
 	// must not release any other close caller.
 	private static CompletableFuture<Void> callerFuture(final CompletableFuture<Void> attempt) {
-		return attempt.thenApply(new Function<Void, Void>() {
+		final CompletableFuture<Void> caller = Futures.incomplete();
+		attempt.handle(new BiFunction<Void, Throwable, Void>() {
 			@Override
-			public Void apply(Void value) {
+			public Void apply(Void value, Throwable failure) {
+				if (failure == null) {
+					caller.complete(null);
+				} else {
+					caller.completeExceptionally(failure);
+				}
 				return null;
 			}
 		});
+		return caller;
 	}
 
 	@Override
@@ -949,27 +960,35 @@ public class Context implements Closeable {
 	}
 
 	private CompletableFuture<Void> flush() {
+		return flush(null, false);
+	}
+
+	private CompletableFuture<Void> flush(final @Nullable CompletableFuture<Void> reserved, boolean automatic) {
 		clearTimeout();
 
 		final PublishEvent event;
 		final CompletableFuture<Void> result;
 		final int deferredExposures;
 		final int deferredGoals;
+		final int resume;
 		eventLock_.lock();
 		try {
-			if (publishing_ != null && !publishing_.isDone()) {
-				return publishing_.thenComposeAsync(new Function<Void, CompletionStage<Void>>() {
-					@Override
-					public CompletionStage<Void> apply(Void value) {
-						return flush();
-					}
-				}, AsyncExecutor.get());
+			if (reserved == null && publishing_ != null) {
+				if (scheduledPublish_ || pendingCount_.get() == 0) {
+					return callerFuture(publishing_);
+				}
+				if (followUp_ == null) {
+					followUp_ = Futures.incomplete();
+				}
+				automaticFollowUp_ |= automatic;
+				return callerFuture(followUp_);
 			}
+			scheduledPublish_ = false;
 			if (failed_) {
 				exposures_.clear();
 				achievements_.clear();
 				pendingCount_.set(0);
-				deferredExposures_ = deferredGoals_ = 0;
+				deferredExposures_ = deferredGoals_ = resume_ = 0;
 			}
 			if (pendingCount_.get() == 0) {
 				return Futures.completed(null);
@@ -986,8 +1005,9 @@ public class Context implements Closeable {
 			pendingCount_.set(0);
 			deferredExposures = deferredExposures_;
 			deferredGoals = deferredGoals_;
-			deferredExposures_ = deferredGoals_ = 0;
-			result = Futures.incomplete();
+			resume = resume_;
+			deferredExposures_ = deferredGoals_ = resume_ = 0;
+			result = reserved != null ? reserved : Futures.<Void>incomplete();
 			if (eventHandler_.getClass() == DefaultContextEventHandler.class) {
 				publishing_ = result;
 			}
@@ -995,7 +1015,7 @@ public class Context implements Closeable {
 			eventLock_.unlock();
 		}
 
-		final PublishBatches batches = new PublishBatches(event, result, deferredExposures, deferredGoals);
+		final PublishBatches batches = new PublishBatches(event, result, deferredExposures, deferredGoals, resume);
 		try {
 			event.hashed = true;
 			event.publishedAt = clock_.millis();
@@ -1023,6 +1043,41 @@ public class Context implements Closeable {
 		return callerFuture(result);
 	}
 
+	private void settlePublish(CompletableFuture<Void> result, final @Nullable Throwable failure) {
+		final CompletableFuture<Void> next;
+		final boolean automatic;
+		eventLock_.lock();
+		try {
+			next = followUp_;
+			automatic = automaticFollowUp_;
+			followUp_ = null;
+			automaticFollowUp_ = false;
+			publishing_ = failure == null ? next : null;
+			scheduledPublish_ = publishing_ != null;
+		} finally {
+			eventLock_.unlock();
+		}
+		if (failure == null) {
+			if (next != null) {
+				AsyncExecutor.get().execute(new Runnable() {
+					@Override
+					public void run() {
+						flush(next, false);
+					}
+				});
+			}
+			result.complete(null);
+		} else {
+			if (next != null) {
+				next.completeExceptionally(failure);
+			}
+			result.completeExceptionally(failure);
+			if (automatic && !closing_.get() && !closed_.get() && pendingCount_.get() > 0) {
+				setTimeout();
+			}
+		}
+	}
+
 	private final class PublishBatches implements Runnable {
 		private final PublishEvent snapshot;
 		private final int total;
@@ -1034,6 +1089,8 @@ public class Context implements Closeable {
 		private final BitSet previous = new BitSet();
 		private int deferredExposures;
 		private int deferredGoals;
+		private boolean retrying;
+		private int resume;
 		private int offset;
 		private int width;
 		private int consecutiveRejections;
@@ -1043,7 +1100,8 @@ public class Context implements Closeable {
 		private int remainingAttempts = 32;
 
 		PublishBatches(PublishEvent snapshot, CompletableFuture<Void> result, int deferredExposures,
-				int deferredGoals) {
+				int deferredGoals, int resume) {
+			this.resume = resume;
 			this.snapshot = snapshot;
 			this.result = result;
 			this.deferredExposures = deferredExposures;
@@ -1107,6 +1165,11 @@ public class Context implements Closeable {
 									} catch (Throwable ignored) {} finally {
 										inPublishCallback_.remove();
 									}
+									if (retrying) {
+										final int exposures = Math.max(0, Math.min(offset + width, exposureCount) - offset);
+										deferredExposures -= exposures;
+										deferredGoals -= width - exposures;
+									}
 									remaining.clear(offset, offset + width);
 									offset += width;
 									if (consecutiveRejections > 0) {
@@ -1150,7 +1213,9 @@ public class Context implements Closeable {
 			if (firstRejection == null) {
 				firstRejection = failure;
 			}
-			if (offset < exposureCount) {
+			if (retrying) {
+				resume++;
+			} else if (offset < exposureCount) {
 				deferredExposures++;
 			} else {
 				deferredGoals++;
@@ -1170,7 +1235,14 @@ public class Context implements Closeable {
 			if (offset < 0 && !previous.isEmpty()) {
 				remaining.or(previous);
 				previous.clear();
-				deferredExposures = deferredGoals = 0;
+				retrying = true;
+				resume %= remaining.cardinality();
+				offset = remaining.nextSetBit(0);
+				for (int i = 0; i < resume; i++) {
+					offset = remaining.nextSetBit(offset + 1);
+				}
+			} else if (offset < 0 && retrying) {
+				resume = 0;
 				offset = remaining.nextSetBit(0);
 			}
 			if (offset < 0) {
@@ -1189,7 +1261,7 @@ public class Context implements Closeable {
 
 		private void finish(Throwable failure) {
 			if (failure == null) {
-				result.complete(null);
+				settlePublish(result, null);
 				return;
 			}
 			final List<Exposure> exposures = new ArrayList<Exposure>();
@@ -1207,6 +1279,7 @@ public class Context implements Closeable {
 			try {
 				deferredExposures_ = deferredExposures;
 				deferredGoals_ = deferredGoals;
+				resume_ = resume;
 				exposures_.addAll(0, exposures);
 				achievements_.addAll(0, goals);
 				pendingCount_.addAndGet(exposures.size() + goals.size());
@@ -1219,7 +1292,7 @@ public class Context implements Closeable {
 			} catch (Throwable ignored) {} finally {
 				inPublishCallback_.remove();
 			}
-			result.completeExceptionally(failure);
+			settlePublish(result, failure);
 		}
 	}
 
@@ -2411,7 +2484,7 @@ public class Context implements Closeable {
 						timeout_ = scheduler_.schedule(new Runnable() {
 							@Override
 							public void run() {
-								Context.this.flush().exceptionally(new Function<Throwable, Void>() {
+								Context.this.flush(null, true).exceptionally(new Function<Throwable, Void>() {
 									@Override
 									public Void apply(Throwable exception) {
 										Context.this.logError(exception);
@@ -2816,6 +2889,10 @@ public class Context implements Closeable {
 
 	private final ReentrantLock eventLock_ = new ReentrantLock();
 	private CompletableFuture<Void> publishing_;
+	private CompletableFuture<Void> followUp_;
+	private boolean automaticFollowUp_;
+	private boolean scheduledPublish_;
+	private int resume_;
 	private final ThreadLocal<Boolean> inPublishCallback_ = new ThreadLocal<Boolean>();
 	private int deferredExposures_;
 	private int deferredGoals_;

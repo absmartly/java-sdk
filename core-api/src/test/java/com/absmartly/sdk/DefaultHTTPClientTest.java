@@ -264,6 +264,9 @@ class DefaultHTTPClientTest extends TestUtils {
 			when(asyncHTTPClient.execute(any(), any())).thenAnswer(invocation -> {
 				final SimpleHttpRequest request = invocation.getArgument(0);
 				assertNull(request.getFirstHeader("Accept-Encoding"));
+				if ("PUT".equals(request.getMethod())) {
+					assertEquals(30000, request.getConfig().getResponseTimeout().toMilliseconds());
+				}
 
 				final SimpleHttpResponse response = SimpleHttpResponse.create(200, gzipped,
 						ContentType.APPLICATION_JSON);
