@@ -175,10 +175,9 @@ public class Client implements Closeable {
 				.supplyAsync(new Supplier<byte[]>() {
 					@Override
 					public byte[] get() {
-						if (forwarding && usesDefaultSerializer()) {
-							PublishSizeLimit.prepare(event.goals, true);
-						}
-						final byte[] bytes = serializer_.serialize(event);
+						final byte[] bytes = forwarding && usesDefaultSerializer()
+								? ((DefaultContextEventSerializer) serializer_).serialize(event, true)
+								: serializer_.serialize(event);
 						if (bytes == null) {
 							throw new IllegalStateException("Failed to serialize publish request");
 						}

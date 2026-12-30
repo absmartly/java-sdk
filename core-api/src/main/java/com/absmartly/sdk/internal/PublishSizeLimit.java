@@ -2,15 +2,19 @@ package com.absmartly.sdk.internal;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.AbstractMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 
+import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.BeanDescription;
 import com.fasterxml.jackson.databind.BeanProperty;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonSerializer;
@@ -41,8 +45,29 @@ public final class PublishSizeLimit extends RuntimeException {
 		return (singleton ? 10 : 9) * 1024 * 1024;
 	}
 
-	private static final ObjectMapper PLAIN = new ObjectMapper();
+	private static final class Notifications {
+		private static final ObjectMapper MAPPER = notificationMapper();
+	}
+
 	private static final ObjectWriter WRITER = new ObjectMapper().registerModule(valueModule()).writer();
+
+	private static ObjectMapper notificationMapper() {
+		final JsonFactory factory = new JsonFactory();
+		try {
+			final Class<?> constraints = Class.forName("com.fasterxml.jackson.core.StreamReadConstraints");
+			final Object builder = constraints.getMethod("builder").invoke(null);
+			builder.getClass().getMethod("maxNumberLength", int.class).invoke(builder, bytes(true));
+			builder.getClass().getMethod("maxStringLength", int.class).invoke(builder, bytes(true));
+			try {
+				builder.getClass().getMethod("maxNameLength", int.class).invoke(builder, bytes(true));
+			} catch (NoSuchMethodException olderJackson) {}
+			JsonFactory.class.getMethod("setStreamReadConstraints", constraints).invoke(factory,
+					builder.getClass().getMethod("build").invoke(builder));
+		} catch (ClassNotFoundException olderJackson) {} catch (Exception failure) {
+			throw new IllegalStateException(failure);
+		}
+		return new ObjectMapper(factory).enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+	}
 
 	private static SimpleModule valueModule() {
 		final SimpleModule module = new SimpleModule();
@@ -81,7 +106,12 @@ public final class PublishSizeLimit extends RuntimeException {
 	}
 
 	private static boolean complex(Object value) {
-		return value != null && !(value instanceof String) && !(value instanceof Boolean) && !(value instanceof Number);
+		if (value == null || value instanceof String || value instanceof Boolean) {
+			return false;
+		}
+		final Class<?> type = value.getClass();
+		return type != Integer.class && type != Long.class && type != Float.class && type != Double.class
+				&& type != Short.class && type != Byte.class && type != BigInteger.class && type != BigDecimal.class;
 	}
 
 	public static void prepare(GoalAchievement[] goals, boolean forwarding) {
@@ -106,7 +136,7 @@ public final class PublishSizeLimit extends RuntimeException {
 			for (Attribute attr : part.attributes) {
 				if (attr != null && attr.value instanceof Captured) {
 					final Captured value = (Captured) attr.value;
-					attr.value = split ? PLAIN.readValue(value.json(), Object.class) : value.source;
+					attr.value = split ? Notifications.MAPPER.readValue(value.json(), Object.class) : value.source;
 				}
 			}
 		}
@@ -115,8 +145,9 @@ public final class PublishSizeLimit extends RuntimeException {
 				if (goal != null && goal.properties instanceof GoalProperties) {
 					final GoalProperties properties = (GoalProperties) goal.properties;
 					goal.properties = split
-							? PLAIN.<Map<String, Object>> readValue(properties.json(), PLAIN.getTypeFactory()
-									.constructMapType(Map.class, String.class, Object.class))
+							? Notifications.MAPPER.<Map<String, Object>> readValue(properties.json(),
+									Notifications.MAPPER.getTypeFactory()
+											.constructMapType(Map.class, String.class, Object.class))
 							: properties.source;
 				}
 			}
@@ -151,6 +182,12 @@ public final class PublishSizeLimit extends RuntimeException {
 			@Override
 			public void serialize(Object value, JsonGenerator generator, SerializerProvider provider)
 					throws IOException {
+				if (value == provider.getAttribute(Sequence.class)) {
+					final IteratorSerializer cursor = (IteratorSerializer) provider
+							.handleSecondaryContextualization(original, null);
+					cursor.serialize((Iterator<?>) value, generator, provider);
+					return;
+				}
 				final Replay replay = (Replay) provider.getAttribute(Replay.class);
 				final Object cursor = value instanceof Iterator ? value : ((Iterable<?>) value).iterator();
 				generator.writeRawValue(replay.capture(value, cursor).json());
@@ -180,7 +217,7 @@ public final class PublishSizeLimit extends RuntimeException {
 				value = iterators.get(sequence);
 			}
 			if (value == null || value.source != iterator) {
-				value = new Captured(iterator, WRITER);
+				value = new Captured(iterator, writer().withAttribute(Sequence.class, iterator));
 			}
 			used.put(sequence, value);
 			return value;

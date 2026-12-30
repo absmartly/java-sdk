@@ -18,6 +18,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.*;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +33,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
@@ -442,6 +445,167 @@ class ContextTest extends TestUtils {
 			config.setContextEventSerializer(new DefaultContextEventSerializer());
 		}
 		return new DefaultContextEventHandler(Client.create(config, http));
+	}
+
+	@Test
+	void splitNotificationsCannotChangeMutableNumbersInLaterRequests() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, false, 413, 200, 200);
+		final List<PublishEvent> observed = new ArrayList<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Publish) {
+				final PublishEvent event = (PublishEvent) data;
+				observed.add(event);
+				if (observed.size() == 1) {
+					final Object value = event.attributes[0].value;
+					if (value instanceof AtomicInteger) {
+						((AtomicInteger) value).set(0);
+					}
+					event.attributes[0].value = 0;
+					event.goals[0].properties.put("stock", 0);
+				}
+			}
+		};
+		final Context context = createReadyContext();
+		final AtomicInteger stock = new AtomicInteger(42);
+		context.setAttribute("stock", stock);
+		context.track("first", mapOf("stock", stock));
+		context.track("second", mapOf("stock", stock));
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(3, requests.size());
+		for (String body : requests) {
+			assertTrue(body.contains("\"value\":42"), body);
+			assertTrue(body.contains("\"stock\":42"), body);
+		}
+		assertEquals(2, observed.size());
+		assertEquals(42, observed.get(1).attributes[0].value);
+		assertEquals(42, observed.get(1).goals[0].properties.get("stock"));
+		assertEquals(42, stock.get());
+		assertEquals(0, context.getPendingCount());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void splitNotificationsKeepExactNumbersForEveryAcceptedBatch(boolean largeInteger) throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, true, 413, 200, 200);
+		final List<PublishEvent> observed = new ArrayList<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Publish) {
+				observed.add((PublishEvent) data);
+			}
+		};
+		final Number price = largeInteger ? BigInteger.TEN.pow(1000) : new BigDecimal("9007199254740993.25");
+		final Context context = createReadyContext();
+		context.setAttribute("details", mapOf("price", price));
+		final List<Number> items = new ArrayList<>(Arrays.asList(price));
+		context.track("first", mapOf("price", price, "items", items));
+		context.track("second", mapOf("price", price, "items", items));
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(0, context.getPendingCount());
+		assertEquals(3, requests.size());
+		assertEquals(2, observed.size());
+		for (int i = 0; i < 2; i++) {
+			final String body = requests.get(i + 1);
+			final String name = i == 0 ? "first" : "second";
+			assertTrue(body.contains("\"name\":\"" + name + "\""));
+			assertTrue(body.contains("\"items\":[" + price + "]"));
+			assertTrue(body.contains("\"price\":" + price));
+			final PublishEvent part = observed.get(i);
+			assertEquals(1, part.goals.length);
+			assertEquals(name, part.goals[0].name);
+			assertEquals(price, part.goals[0].properties.get("price"));
+			assertEquals(price, ((Map<?, ?>) part.attributes[0].value).get("price"));
+			final List<?> copy = (List<?>) part.goals[0].properties.get("items");
+			assertEquals(Arrays.asList(price), copy);
+			copy.clear();
+			((Map<?, ?>) part.attributes[0].value).clear();
+		}
+		assertEquals(Arrays.asList(price), items);
+		if (largeInteger && new ObjectMapper().version().getMinorVersion() == 17) {
+			assertThrows(java.io.IOException.class, () -> new ObjectMapper().readValue(price.toString(), Object.class));
+		}
+	}
+
+	@Test
+	void splitNotificationsKeepLongPropertyNames() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, false, 413, 200, 200);
+		final List<PublishEvent> observed = new ArrayList<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Publish) {
+				observed.add((PublishEvent) data);
+			}
+		};
+		final String key = String.join("", Collections.nCopies(50001, "k"));
+		final Context context = createReadyContext();
+		context.track("first", mapOf(key, Arrays.asList(42)));
+		context.track("second", null);
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(3, requests.size());
+		assertTrue(requests.get(1).contains("\"" + key + "\":[42]"));
+		assertEquals(2, observed.size());
+		assertEquals(Arrays.asList(42), observed.get(0).goals[0].properties.get(key));
+		assertEquals("second", observed.get(1).goals[0].name);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void forwardingRetryKeepsNestedItemsAfterSiblingCorrection(boolean oversized) throws Exception {
+		final List<String> requests = new ArrayList<>();
+		final ContextEventHandler delegate = recordingHandler(requests, false, oversized ? 200 : 413, 200);
+		final AtomicInteger attempts = new AtomicInteger();
+		eventHandler = (context, event) -> {
+			if (attempts.incrementAndGet() == 2) {
+				event.goals[0].properties.put("z", "fixed");
+			}
+			return delegate.publish(context, event);
+		};
+		final List<Map<String, Object>> rows = Arrays.asList(mapOf("items", Arrays.asList("sku1").iterator()));
+		final Iterable<Map<String, Object>> cart = rows::iterator;
+		final char[] padding = new char[oversized ? 10 * 1024 * 1024 : 1];
+		Arrays.fill(padding, 'z');
+		final Context context = createReadyContext();
+		context.track("cart", mapOf("a", cart, "z", new String(padding)));
+		assertThrows(ExecutionException.class, () -> context.publishAsync().get(10, TimeUnit.SECONDS));
+		assertEquals(1, context.getPendingCount());
+		assertEquals(oversized ? 0 : 1, requests.size());
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(0, context.getPendingCount());
+		assertEquals(2, attempts.get());
+		assertEquals(oversized ? 1 : 2, requests.size());
+		final String accepted = requests.get(requests.size() - 1);
+		assertTrue(accepted.contains("\"z\":\"fixed\""), accepted);
+		assertTrue(accepted.contains("\"a\":[{\"items\":[\"sku1\"]}]"), accepted);
+	}
+
+	@Test
+	void forwardingRetryPreparesScalarGoalsOnlyOnce() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		final ContextEventHandler delegate = recordingHandler(requests, true, 200);
+		final AtomicInteger scans = new AtomicInteger();
+		eventHandler = (context, event) -> {
+			event.goals[0].properties = new TreeMap<String, Object>(event.goals[0].properties) {
+				@Override
+				public Collection<Object> values() {
+					scans.incrementAndGet();
+					return super.values();
+				}
+			};
+			return delegate.publish(context, event);
+		};
+		final Context context = createReadyContext();
+		context.track("scalar", mapOf("value", 42));
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(1, requests.size());
+		assertTrue(requests.get(0).contains("\"value\":42"));
+		assertEquals(1, scans.get());
 	}
 
 	@Test

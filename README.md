@@ -467,12 +467,14 @@ the client accepts requests up to 10 MiB. The SDK keeps the whole snapshot pendi
 The handler receives separate arrays and copies of unit and attribute records.
 Replacing an array or one of its entries does not replace the retry queue. A forwarding handler
 can change goal properties before retrying. The default writer reads the edited map and reuses the data
-from unchanged iterators.
+from unchanged iterators, including one-shot items inside maps returned by a repeatable iterable.
 
 The built-in publisher captures complex attribute values once per publish when using the default serializer,
 including an explicitly configured `new DefaultContextEventSerializer()`. Split publish notifications with this
 serializer contain separate JSON copies of complex attributes and goal properties, so changing one
-notification cannot change the next request. Jackson still controls the encoding of annotated bean fields.
+notification cannot change the next request. Mutable numbers such as `AtomicInteger` are captured by value.
+The copies preserve the numeric values sent, including large integers and precise decimals. Java types can
+differ from the original values. Jackson still controls the encoding of annotated bean fields.
 Use repeatable values for bean fields, polymorphic sequences and attributes passed to a custom handler.
 Custom serializers and supplied Jackson writers still control how they encode the original values.
 
