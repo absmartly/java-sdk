@@ -557,6 +557,37 @@ class ContextTest extends TestUtils {
 	}
 
 	@Test
+	void splitNotificationsPreserveImmutableGoalNumbersBesideCollections() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, false, 413, 200, 200);
+		final List<PublishEvent> observed = new ArrayList<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Publish) {
+				observed.add((PublishEvent) data);
+			}
+		};
+		final Map<String, Object> prices = new TreeMap<>();
+		prices.put("decimal", new BigDecimal("19.99"));
+		prices.put("double", 19.99);
+		prices.put("long", 1999L);
+		prices.put("integer", BigInteger.valueOf(1999));
+		prices.put("float", 19.99f);
+		prices.put("items", Arrays.asList(new BigDecimal("1E+400")));
+		final Context context = createReadyContext();
+		context.track("first", prices);
+		context.track("second", prices);
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(3, requests.size());
+		assertEquals(2, observed.size());
+		for (int i = 0; i < 2; i++) {
+			assertTrue(requests.get(i + 1).contains("\"decimal\":19.99"));
+			assertEquals(prices, observed.get(i).goals[0].properties);
+		}
+		assertEquals(0, context.getPendingCount());
+	}
+
+	@Test
 	void splitNotificationsKeepLongPropertyNames() throws Exception {
 		final List<String> requests = new ArrayList<>();
 		eventHandler = recordingHandler(requests, false, 413, 200, 200);
@@ -580,23 +611,31 @@ class ContextTest extends TestUtils {
 	}
 
 	@ParameterizedTest
-	@ValueSource(booleans = {false, true})
-	void forwardingRetryKeepsNestedItemsAfterSiblingCorrection(boolean oversized) throws Exception {
+	@CsvSource({"false, same", "true, same", "false, list", "true, list", "false, replaced", "true, replaced",
+			"false, nested", "true, nested"})
+	void forwardingRetryKeepsNestedItemsAfterSiblingCorrection(boolean oversized, String container) throws Exception {
 		final List<String> requests = new ArrayList<>();
+		final List<Map<String, Object>> rows = Arrays.asList(mapOf("items", Arrays.asList("sku1").iterator()));
+		final Iterable<Map<String, Object>> cart = rows::iterator;
+		final Iterable<Iterable<Map<String, Object>>> nested = () -> Collections
+				.<Iterable<Map<String, Object>>> singletonList(rows::iterator).iterator();
 		final ContextEventHandler delegate = recordingHandler(requests, false, oversized ? 200 : 413, 200);
 		final AtomicInteger attempts = new AtomicInteger();
 		eventHandler = (context, event) -> {
 			if (attempts.incrementAndGet() == 2) {
 				event.goals[0].properties.put("z", "fixed");
+				if (container.equals("list")) {
+					event.goals[0].properties.put("a", rows);
+				} else if (container.equals("replaced")) {
+					event.goals[0].properties.put("a", (Iterable<Map<String, Object>>) rows::iterator);
+				}
 			}
 			return delegate.publish(context, event);
 		};
-		final List<Map<String, Object>> rows = Arrays.asList(mapOf("items", Arrays.asList("sku1").iterator()));
-		final Iterable<Map<String, Object>> cart = rows::iterator;
 		final char[] padding = new char[oversized ? 10 * 1024 * 1024 : 1];
 		Arrays.fill(padding, 'z');
 		final Context context = createReadyContext();
-		context.track("cart", mapOf("a", cart, "z", new String(padding)));
+		context.track("cart", mapOf("a", container.equals("nested") ? nested : cart, "z", new String(padding)));
 		assertThrows(ExecutionException.class, () -> context.publishAsync().get(10, TimeUnit.SECONDS));
 		assertEquals(1, context.getPendingCount());
 		assertEquals(oversized ? 0 : 1, requests.size());
@@ -607,7 +646,9 @@ class ContextTest extends TestUtils {
 		assertEquals(oversized ? 1 : 2, requests.size());
 		final String accepted = requests.get(requests.size() - 1);
 		assertTrue(accepted.contains("\"z\":\"fixed\""), accepted);
-		assertTrue(accepted.contains("\"a\":[{\"items\":[\"sku1\"]}]"), accepted);
+		final String expected = "[{\"items\":[\"sku1\"]}]";
+		assertTrue(accepted.contains("\"a\":" + (container.equals("nested") ? "[" + expected + "]" : expected)),
+				accepted);
 	}
 
 	@Test

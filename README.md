@@ -472,7 +472,8 @@ from unchanged iterators, including one-shot items inside maps returned by a rep
 The built-in publisher captures complex attribute values once per publish when using the default serializer,
 including an explicitly configured `new DefaultContextEventSerializer()`. Split publish notifications with this
 serializer contain separate JSON copies of complex attributes and goal properties, so changing one
-notification cannot change the next request. Mutable numbers such as `AtomicInteger` are captured by value.
+notification cannot change the next request. Immutable numbers in top-level goal properties keep their Java types.
+Mutable numbers such as `AtomicInteger` are captured by value.
 The copies preserve the numeric values sent, including large integers and precise decimals. Java types can
 differ from the original values. Jackson still controls the encoding of annotated bean fields.
 Use repeatable values for bean fields, polymorphic sequences and attributes passed to a custom handler.

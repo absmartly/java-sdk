@@ -2,10 +2,13 @@ package com.absmartly.sdk.internal;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.AbstractMap;
-import java.util.IdentityHashMap;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
@@ -165,11 +168,7 @@ public final class PublishSizeLimit extends RuntimeException {
 			for (GoalAchievement goal : part.goals) {
 				if (goal != null && goal.properties instanceof GoalProperties) {
 					final GoalProperties properties = (GoalProperties) goal.properties;
-					goal.properties = split
-							? Notifications.MAPPER.<Map<String, Object>> readValue(properties.json(),
-									Notifications.MAPPER.getTypeFactory()
-											.constructMapType(Map.class, String.class, Object.class))
-							: properties.source;
+					goal.properties = split ? properties.notification() : properties.source;
 				}
 			}
 		}
@@ -177,9 +176,29 @@ public final class PublishSizeLimit extends RuntimeException {
 
 	public static final class Replay {
 		private static final ObjectWriter REPLAY_WRITER = replayWriter();
-		private IdentityHashMap<Object, Replay> iterators;
-		private IdentityHashMap<Object, Replay> used;
-		private Captured cursor;
+		private final ReferenceQueue<Object> stale = new ReferenceQueue<Object>();
+		private final Map<Cursor, String> iterators = new HashMap<Cursor, String>();
+
+		private static final class Cursor extends WeakReference<Object> {
+			private final int hash;
+
+			Cursor(Object iterator, ReferenceQueue<Object> stale) {
+				super(iterator, stale);
+				hash = System.identityHashCode(iterator);
+			}
+
+			@Override
+			public int hashCode() {
+				return hash;
+			}
+
+			@Override
+			public boolean equals(Object other) {
+				final Object iterator = get();
+				return this == other
+						|| (iterator != null && other instanceof Cursor && iterator == ((Cursor) other).get());
+			}
+		}
 
 		private static final class Sequence extends JsonSerializer<Object> implements ContextualSerializer {
 			private final ContainerSerializer<?> original;
@@ -212,7 +231,7 @@ public final class PublishSizeLimit extends RuntimeException {
 				}
 				final Replay replay = (Replay) provider.getAttribute(Replay.class);
 				final Object cursor = value instanceof Iterator ? value : ((Iterable<?>) value).iterator();
-				generator.writeRawValue(replay.capture(value, cursor));
+				generator.writeRawValue(replay.capture(cursor));
 			}
 		}
 
@@ -230,45 +249,30 @@ public final class PublishSizeLimit extends RuntimeException {
 			return new ObjectMapper().registerModule(module).writer();
 		}
 
-		private String capture(Object sequence, Object iterator) throws IOException {
-			if (used == null) {
-				used = new IdentityHashMap<Object, Replay>();
+		private void removeStaleCursors() {
+			for (Reference<?> retired = stale.poll(); retired != null; retired = stale.poll()) {
+				iterators.remove(retired);
 			}
-			Replay nested = used.get(sequence);
-			if (nested == null && iterators != null) {
-				nested = iterators.get(sequence);
-			}
-			if (nested == null) {
-				nested = new Replay();
-			}
-			used.put(sequence, nested);
-			return nested.encodeCursor(iterator);
 		}
 
-		private String encodeCursor(Object iterator) throws IOException {
-			if (cursor == null || cursor.source != iterator) {
-				cursor = new Captured(iterator, writer().withAttribute(Sequence.class, iterator));
+		private String capture(Object iterator) throws IOException {
+			removeStaleCursors();
+			final Cursor key = new Cursor(iterator, stale);
+			final String saved = iterators.get(key);
+			if (saved != null) {
+				return saved;
 			}
-			if (cursor.json != null) {
-				return cursor.json;
+			if (iterators.containsKey(key)) {
+				throw new PublishSizeLimit();
 			}
-			final String encoded = cursor.json();
-			commit();
-			return encoded;
-		}
-
-		public void finish(Attribute[] attributes) {
-			for (Attribute attr : attributes) {
-				if (attr.value instanceof Captured && ((Captured) attr.value).json == null) {
-					return;
-				}
+			try {
+				final String json = new Captured(iterator, writer().withAttribute(Sequence.class, iterator)).json();
+				iterators.put(key, json);
+				return json;
+			} catch (PublishSizeLimit failure) {
+				iterators.put(key, null);
+				throw failure;
 			}
-			commit();
-		}
-
-		private void commit() {
-			iterators = used;
-			used = null;
 		}
 
 		private ObjectWriter writer() {
@@ -276,6 +280,7 @@ public final class PublishSizeLimit extends RuntimeException {
 		}
 
 		public void prepare(Attribute[] attributes) {
+			removeStaleCursors();
 			for (int i = 0; i < attributes.length; i++) {
 				final Attribute attr = attributes[i];
 				if (complex(attr.value)) {
@@ -316,11 +321,32 @@ public final class PublishSizeLimit extends RuntimeException {
 		private final Map<String, Object> source;
 		private final Captured snapshot;
 		private final Replay replay;
+		private Map<String, Object> numbers;
 
 		GoalProperties(Map<String, Object> source, boolean forwarding) {
 			this.source = source;
 			snapshot = forwarding ? null : new Captured(source, WRITER);
 			replay = forwarding ? new Replay() : null;
+			if (!forwarding) {
+				for (Entry<String, Object> entry : source.entrySet()) {
+					final Object value = entry.getValue();
+					if (value instanceof Number && !complex(value)) {
+						if (numbers == null) {
+							numbers = new HashMap<String, Object>();
+						}
+						numbers.put(entry.getKey(), value);
+					}
+				}
+			}
+		}
+
+		private Map<String, Object> notification() throws IOException {
+			final Map<String, Object> copy = Notifications.MAPPER.readValue(json(),
+					Notifications.MAPPER.getTypeFactory().constructMapType(Map.class, String.class, Object.class));
+			if (numbers != null) {
+				copy.putAll(numbers);
+			}
+			return copy;
 		}
 
 		@Override
@@ -337,9 +363,7 @@ public final class PublishSizeLimit extends RuntimeException {
 			if (snapshot != null) {
 				return snapshot.json();
 			}
-			final String encoded = new Captured(source, replay.writer()).json();
-			replay.commit();
-			return encoded;
+			return new Captured(source, replay.writer()).json();
 		}
 	}
 

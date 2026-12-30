@@ -1343,9 +1343,6 @@ public class Context implements Closeable {
 		}
 
 		private void finish(Throwable failure) {
-			if (builtInPublisher_ && snapshot.attributes != null) {
-				attributeReplay_.finish(snapshot.attributes);
-			}
 			if (failure == null) {
 				settlePublish(result, null);
 				return;
