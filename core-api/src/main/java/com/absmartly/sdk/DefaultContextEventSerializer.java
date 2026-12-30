@@ -33,8 +33,11 @@ public class DefaultContextEventSerializer implements ContextEventSerializer {
 	@Override
 	public byte[] serialize(@Nonnull final PublishEvent event) {
 		try {
-			return bounded_ ? PublishSizeLimit.encode(writer_, event, Client.singleton(event))
-					: writer_.writeValueAsBytes(event);
+			if (!bounded_) {
+				return writer_.writeValueAsBytes(event);
+			}
+			PublishSizeLimit.prepare(event.goals);
+			return PublishSizeLimit.encode(writer_, event, Client.singleton(event));
 		} catch (IOException e) {
 			log.error("Failed to serialize publish event: {}", e.getMessage(), e);
 			return null;

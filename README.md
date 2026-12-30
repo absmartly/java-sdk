@@ -450,15 +450,19 @@ You can explicitly call the `publish()` or `publishAsync()` methods.
 context.publish();
 ```
 
-The SDK sends large queues as sequential requests. It targets 9 MiB of UTF-8 JSON per request and budgets
+The built-in publisher sends large queues as sequential requests. It targets 9 MiB of UTF-8 JSON per request and budgets
 9,000 messages, counting each event once per unit. A single event can use the full 10 MiB body limit.
 If the collector replies with HTTP 413, the SDK tries smaller batches. It keeps an event that cannot fit
 on its own pending, reports a failed publish and lets other events through. Later publishes favour new and untried events.
-If these also receive a 413, the next publish reserves a turn for a previously rejected event.
+If these also exceed a local or remote size limit, the next publish reserves a turn for a previously rejected event.
 This can change delivery order.
-Two consecutive single-event 413 responses stop that publish attempt. After the first remote 413 the SDK
-makes at most 32 more batch attempts per publish. If any events remain, the publish fails. Several publishes
-may be needed to reach all deliverable events. Interrupted retries resume with the remaining deferred events.
+Two consecutive single-event size failures stop that publish attempt, including local encoding limits.
+After the first remote 413 the SDK makes at most 32 more batch attempts per publish. If any events remain,
+the publish fails. Several publishes may be needed to reach all deliverable events. Interrupted retries resume
+with the remaining deferred events.
+
+A custom `ContextEventHandler` receives the entire snapshot once per publish, as in previous versions.
+It controls its own request limits and retries. The SDK keeps the whole snapshot pending if the handler fails.
 
 With the built-in publisher, concurrent calls share one follow-up request sequence for new events.
 If a timer fires during a publish that fails, new events get one more automatic attempt after the publish delay.
@@ -467,6 +471,7 @@ Close waits for an active publish. If it fails, close also fails and leaves the
 context open for another attempt. While the context is open, calling `close()` or `publish()` from the publish or publish-error
 logger starts the operation without waiting on the callback itself. Use the async forms to observe completion.
 
+A failed publish reports one error to the logger, including when a timer started it.
 Limit retries requested by an error callback. Each failed retry can invoke the callback again.
 Inside a publish or publish-error callback, do not block on a publish or close future. It may need
 that callback to return before it can complete.

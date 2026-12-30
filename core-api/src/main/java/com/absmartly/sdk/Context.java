@@ -110,6 +110,7 @@ public class Context implements Closeable {
 		publishDelay_ = config.getPublishDelay();
 		refreshInterval_ = config.getRefreshInterval();
 		eventHandler_ = eventHandler;
+		builtInPublisher_ = eventHandler.getClass() == DefaultContextEventHandler.class;
 		eventLogger_ = config.getEventLogger() != null ? config.getEventLogger() : eventLogger;
 		dataProvider_ = dataProvider;
 		variableParser_ = variableParser;
@@ -1027,7 +1028,7 @@ public class Context implements Closeable {
 			goalsFirst_ = false;
 			deferredExposures_ = deferredGoals_ = resume_ = 0;
 			result = reserved != null ? reserved : Futures.<Void> incomplete();
-			if (eventHandler_.getClass() == DefaultContextEventHandler.class) {
+			if (builtInPublisher_) {
 				publishing_ = result;
 			}
 		} finally {
@@ -1141,7 +1142,7 @@ public class Context implements Closeable {
 			remaining.andNot(previous);
 			freshStart = goalsFirst ? exposureCount : 0;
 			offset = freshStart;
-			if (turn >= 0 && !previous.isEmpty()) {
+			if (turn >= 0) {
 				final boolean both = deferredExposures > 0 && deferredGoals > 0;
 				final boolean goal = deferredExposures == 0 || (both && turn % 2 == 0);
 				final int cursor = both ? turn / 2 : turn;
@@ -1153,7 +1154,7 @@ public class Context implements Closeable {
 		}
 
 		private void start() {
-			maxCount = Math.max(1, 9000 / Math.max(1, snapshot.units.length));
+			maxCount = builtInPublisher_ ? Math.max(1, 9000 / Math.max(1, snapshot.units.length)) : total;
 			remoteLimit = maxCount;
 			width = reservedRetry ? 1 : maxCount;
 			if (advance()) {
@@ -1167,9 +1168,19 @@ public class Context implements Closeable {
 			}
 			final PublishEvent part = new PublishEvent();
 			part.hashed = snapshot.hashed;
-			part.units = snapshot.units;
+			part.units = new Unit[snapshot.units.length];
+			for (int i = 0; i < snapshot.units.length; i++) {
+				final Unit unit = snapshot.units[i];
+				part.units[i] = new Unit(unit.type, unit.uid);
+			}
 			part.publishedAt = snapshot.publishedAt;
-			part.attributes = snapshot.attributes;
+			if (snapshot.attributes != null) {
+				part.attributes = new Attribute[snapshot.attributes.length];
+				for (int i = 0; i < snapshot.attributes.length; i++) {
+					final Attribute attr = snapshot.attributes[i];
+					part.attributes[i] = new Attribute(attr.name, attr.value, attr.setAt);
+				}
+			}
 			final int end = offset + width;
 			if (offset < exposureCount) {
 				part.exposures = Arrays.copyOfRange(snapshot.exposures, offset, Math.min(end, exposureCount));
@@ -1199,6 +1210,7 @@ public class Context implements Closeable {
 								@Override
 								public void run() {
 									try {
+										PublishSizeLimit.release(part.goals);
 										inPublishCallback_.set(ContextEventLogger.EventType.Publish);
 										logEvent(ContextEventLogger.EventType.Publish, part);
 									} catch (Throwable ignored) {} finally {
@@ -1235,7 +1247,7 @@ public class Context implements Closeable {
 				cause = cause.getCause();
 			}
 			final boolean remote = cause instanceof Client.PayloadTooLarge;
-			if (!remote && !(cause instanceof PublishSizeLimit)) {
+			if (!builtInPublisher_ || (!remote && !(cause instanceof PublishSizeLimit))) {
 				finish(failure);
 				return;
 			}
@@ -1266,11 +1278,10 @@ public class Context implements Closeable {
 			}
 			remaining.clear(offset);
 			rejected.set(offset++);
-			if (remote && ++consecutiveRejections >= 2) {
+			if (++consecutiveRejections >= 2) {
 				finish(firstRejection);
 				return;
 			}
-			width = 1;
 			next();
 		}
 
@@ -2538,13 +2549,7 @@ public class Context implements Closeable {
 						timeout_ = scheduler_.schedule(new Runnable() {
 							@Override
 							public void run() {
-								Context.this.flush(null, true).exceptionally(new Function<Throwable, Void>() {
-									@Override
-									public Void apply(Throwable exception) {
-										Context.this.logError(exception);
-										return null;
-									}
-								});
+								Context.this.flush(null, true);
 							}
 						}, publishDelay_, TimeUnit.MILLISECONDS);
 					}
@@ -2898,6 +2903,7 @@ public class Context implements Closeable {
 	private final long publishDelay_;
 	private final long refreshInterval_;
 	private final ContextEventHandler eventHandler_;
+	private final boolean builtInPublisher_;
 	private final ContextEventLogger eventLogger_;
 	private final ContextDataProvider dataProvider_;
 	private final VariableParser variableParser_;
