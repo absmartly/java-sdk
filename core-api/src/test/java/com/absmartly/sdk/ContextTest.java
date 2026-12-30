@@ -254,6 +254,160 @@ class ContextTest extends TestUtils {
 	}
 
 	@Test
+	void publishResumesPastRepeatedRejectionsAcrossEventTypes() {
+		final Context context = createReadyContext();
+		final List<String> accepted = new ArrayList<>();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			if (part.exposures != null || Arrays.stream(part.goals).anyMatch(goal -> goal.name.startsWith("bad"))) {
+				return failedFuture(new HttpStatusException(413, "too large"));
+			}
+			for (GoalAchievement goal : part.goals) {
+				accepted.add(goal.name);
+			}
+			return CompletableFuture.completedFuture(null);
+		});
+		context.treatment("exp_test_ab");
+		context.track("bad", null);
+		context.track("good", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertEquals(3, context.pendingEventCount());
+		context.track("new", null);
+		assertThrows(CompletionException.class, () -> context.closeAsync().join());
+		assertFalse(context.isClosed());
+		assertEquals(Arrays.asList("good", "new"), accepted);
+		assertEquals(2, context.pendingEventCount());
+		context.track("later", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertEquals(Arrays.asList("good", "new", "later"), accepted);
+		Mockito.doAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			assertEquals(1, part.exposures.length);
+			assertEquals(1, part.goals.length);
+			assertEquals("bad", part.goals[0].name);
+			return CompletableFuture.completedFuture(null);
+		}).when(eventHandler).publish(any(), any());
+		context.close();
+		assertTrue(context.isClosed());
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	@Test
+	void publishCapsRemoteSplittingEvenIfEverySingletonIsAccepted() {
+		final Context context = createReadyContext();
+		final List<String> accepted = new ArrayList<>();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			if (part.goals.length > 1) {
+				return failedFuture(new HttpStatusException(413, "too large"));
+			}
+			accepted.add(part.goals[0].name);
+			return CompletableFuture.completedFuture(null);
+		});
+		final List<String> expected = new ArrayList<>();
+		for (int i = 0; i < 256; i++) {
+			expected.add("goal" + i);
+			context.track("goal" + i, null);
+		}
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		verify(eventHandler, Mockito.times(33)).publish(any(), any());
+		assertFalse(accepted.isEmpty());
+		assertEquals(256 - accepted.size(), context.pendingEventCount());
+		Mockito.doAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			for (GoalAchievement goal : part.goals) {
+				accepted.add(goal.name);
+			}
+			return CompletableFuture.completedFuture(null);
+		}).when(eventHandler).publish(any(), any());
+		context.close();
+		assertEquals(expected, accepted);
+	}
+
+	@Test
+	void closeWaitsForOutstandingDeliveryAndCanRetryWithConcurrentArrivals() {
+		final List<String> requests = new ArrayList<>();
+		final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
+		eventHandler = new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
+			requests.add(new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
+			return requests.size() == 1 ? first
+					: CompletableFuture.completedFuture(new Transport.Response(200, "OK", null));
+		}, Runnable::run);
+		final Context context = createReadyContext();
+		context.track("old", null);
+		final CompletableFuture<Void> sent = context.publishAsync();
+		context.track("new", null);
+		final CompletableFuture<Void> closing = context.closeAsync();
+		assertFalse(closing.isDone());
+		assertEquals(1, requests.size());
+		assertTrue(sent.cancel(false));
+		first.completeExceptionally(new RuntimeException("offline"));
+		assertThrows(CompletionException.class, closing::join);
+		assertFalse(context.isClosed());
+		assertEquals(2, context.pendingEventCount());
+		context.close();
+		assertTrue(context.isClosed());
+		assertEquals(0, context.pendingEventCount());
+		assertEquals(2, requests.size());
+		assertTrue(requests.get(1).contains("old"));
+		assertTrue(requests.get(1).contains("new"));
+	}
+
+	@Test
+	void trackCannotAppendAfterCloseDuringPropertyCapture() {
+		final Context context = createReadyContext();
+		final Map<String, Object> properties = new AbstractMap<String, Object>() {
+			@Override
+			public Set<Entry<String, Object>> entrySet() {
+				context.close();
+				return Collections.emptySet();
+			}
+		};
+		assertThrows(ContextClosedException.class, () -> context.track("late", properties));
+		assertTrue(context.isClosed());
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	@Test
+	void publishHonoursExactEncodedByteLimits() {
+		final List<Integer> sizes = new ArrayList<>();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishPayload part = invocation.getArgument(1);
+			sizes.add(part.encoded.length);
+			return CompletableFuture.completedFuture(null);
+		});
+		for (int count : new int[]{1, 2}) {
+			final Context context = createReadyContext();
+			final int limit = (count == 1 ? 10 : 9) * 1024 * 1024;
+			int overhead = 0;
+			for (int delta : new int[]{-limit, -1, 0, 1}) {
+				sizes.clear();
+				final char[] value = new char[limit + delta - overhead];
+				Arrays.fill(value, 'a');
+				context.track("same", mapOf("value", new String(value)));
+				if (count == 2) {
+					context.track("second", null);
+				}
+				if (count == 1 && delta == 1) {
+					assertThrows(CompletionException.class, () -> context.publishAsync().join());
+					assertTrue(sizes.isEmpty());
+					assertEquals(1, context.pendingEventCount());
+					break;
+				}
+				context.publish();
+				if (delta == -limit) {
+					overhead = sizes.get(0);
+				} else if (delta <= 0) {
+					assertEquals(Collections.singletonList(limit + delta), sizes);
+				} else {
+					assertEquals(2, sizes.size());
+					assertTrue(sizes.get(0) <= limit);
+				}
+			}
+		}
+	}
+
+	@Test
 	void publishMeasuresUtf8AndPreservesCompatibleSingletons() {
 		final List<Integer> sizes = new ArrayList<>();
 		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {

@@ -304,8 +304,13 @@ int pending = context.pendingEventCount();
 The SDK sends large queues as sequential requests. It targets 9 MiB of UTF-8 JSON per request and budgets
 9,000 messages, counting each event once per unit. A single event can use the full 10 MiB body limit.
 If the collector replies with HTTP 413, the SDK tries smaller batches. It keeps an event that cannot fit
-on its own pending, reports a failed publish and lets other events through. Two consecutive single-event
-413 responses stop that publish attempt.
+on its own pending, reports a failed publish and lets other events through. The next publish tries the remaining events,
+including new arrivals, before previously rejected single events. This can change delivery order.
+Two consecutive single-event 413 responses stop that publish attempt. After the first remote 413 the SDK
+makes at most 32 more batch attempts per publish. If any events remain, the publish fails and you can retry.
+
+With the built-in publisher, close waits for an active publish. If it fails, close also fails and leaves the
+context open for another attempt.
 
 Each accepted request emits its own publish event. If a later request fails, only rejected and unsent events
 return to the queue ahead of newly tracked events. Retry by publishing again. A timeout after the collector
