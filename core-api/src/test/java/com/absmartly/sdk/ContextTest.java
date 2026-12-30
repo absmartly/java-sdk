@@ -531,6 +531,32 @@ class ContextTest extends TestUtils {
 	}
 
 	@Test
+	void splitNotificationsKeepOrdinaryDoubleValues() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, false, 413, 200, 200);
+		final List<Double> observed = new ArrayList<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Publish) {
+				final PublishEvent event = (PublishEvent) data;
+				observed.add((Double) event.goals[0].properties.get("price"));
+				observed.add((Double) ((List<?>) event.goals[0].properties.get("items")).get(0));
+				observed.add((Double) ((Map<?, ?>) event.attributes[0].value).get("balance"));
+			}
+		};
+		final Context context = createReadyContext();
+		context.setAttribute("details", mapOf("balance", 5.25));
+		context.track("first", mapOf("price", 19.99, "items", Arrays.asList(-0.0)));
+		context.track("second", mapOf("price", 20.25, "items", Arrays.asList(0.125)));
+		context.publishAsync().get(5, TimeUnit.SECONDS);
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(3, requests.size());
+		assertTrue(requests.get(1).contains("\"price\":19.99"));
+		assertTrue(requests.get(2).contains("\"price\":20.25"));
+		assertEquals(Arrays.asList(19.99, -0.0, 5.25, 20.25, 0.125, 5.25), observed);
+		assertEquals(0, context.getPendingCount());
+	}
+
+	@Test
 	void splitNotificationsKeepLongPropertyNames() throws Exception {
 		final List<String> requests = new ArrayList<>();
 		eventHandler = recordingHandler(requests, false, 413, 200, 200);
@@ -585,7 +611,7 @@ class ContextTest extends TestUtils {
 	}
 
 	@Test
-	void forwardingRetryPreparesScalarGoalsOnlyOnce() throws Exception {
+	void forwardingPreparesScalarGoalsOnlyOnce() throws Exception {
 		final List<String> requests = new ArrayList<>();
 		final ContextEventHandler delegate = recordingHandler(requests, true, 200);
 		final AtomicInteger scans = new AtomicInteger();

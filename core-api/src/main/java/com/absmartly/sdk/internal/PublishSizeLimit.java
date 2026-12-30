@@ -12,10 +12,13 @@ import java.util.Set;
 
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.BeanDescription;
 import com.fasterxml.jackson.databind.BeanProperty;
-import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JavaType;
+import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -52,6 +55,24 @@ public final class PublishSizeLimit extends RuntimeException {
 	private static final ObjectWriter WRITER = new ObjectMapper().registerModule(valueModule()).writer();
 
 	private static ObjectMapper notificationMapper() {
+		final SimpleModule module = new SimpleModule();
+		module.addDeserializer(Number.class, new JsonDeserializer<Number>() {
+			@Override
+			public Number deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+				if (parser.currentToken() != JsonToken.VALUE_NUMBER_FLOAT) {
+					return parser.getNumberValue();
+				}
+				final BigDecimal exact = parser.getDecimalValue();
+				final double value = Double.parseDouble(parser.getText());
+				return !Double.isInfinite(value) && BigDecimal.valueOf(value).compareTo(exact) == 0
+						? Double.valueOf(value)
+						: exact;
+			}
+		});
+		return new ObjectMapper(notificationFactory()).registerModule(module);
+	}
+
+	private static JsonFactory notificationFactory() {
 		final JsonFactory factory = new JsonFactory();
 		try {
 			final Class<?> constraints = Class.forName("com.fasterxml.jackson.core.StreamReadConstraints");
@@ -63,10 +84,10 @@ public final class PublishSizeLimit extends RuntimeException {
 			} catch (NoSuchMethodException olderJackson) {}
 			JsonFactory.class.getMethod("setStreamReadConstraints", constraints).invoke(factory,
 					builder.getClass().getMethod("build").invoke(builder));
-		} catch (ClassNotFoundException olderJackson) {} catch (Exception failure) {
-			throw new IllegalStateException(failure);
+		} catch (Exception unavailable) {
+			return new JsonFactory();
 		}
-		return new ObjectMapper(factory).enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+		return factory;
 	}
 
 	private static SimpleModule valueModule() {
@@ -156,8 +177,9 @@ public final class PublishSizeLimit extends RuntimeException {
 
 	public static final class Replay {
 		private static final ObjectWriter REPLAY_WRITER = replayWriter();
-		private IdentityHashMap<Object, Captured> iterators;
-		private IdentityHashMap<Object, Captured> used;
+		private IdentityHashMap<Object, Replay> iterators;
+		private IdentityHashMap<Object, Replay> used;
+		private Captured cursor;
 
 		private static final class Sequence extends JsonSerializer<Object> implements ContextualSerializer {
 			private final ContainerSerializer<?> original;
@@ -190,7 +212,7 @@ public final class PublishSizeLimit extends RuntimeException {
 				}
 				final Replay replay = (Replay) provider.getAttribute(Replay.class);
 				final Object cursor = value instanceof Iterator ? value : ((Iterable<?>) value).iterator();
-				generator.writeRawValue(replay.capture(value, cursor).json());
+				generator.writeRawValue(replay.capture(value, cursor));
 			}
 		}
 
@@ -208,19 +230,31 @@ public final class PublishSizeLimit extends RuntimeException {
 			return new ObjectMapper().registerModule(module).writer();
 		}
 
-		private Captured capture(Object sequence, Object iterator) {
+		private String capture(Object sequence, Object iterator) throws IOException {
 			if (used == null) {
-				used = new IdentityHashMap<Object, Captured>();
+				used = new IdentityHashMap<Object, Replay>();
 			}
-			Captured value = used.get(sequence);
-			if (value == null && iterators != null) {
-				value = iterators.get(sequence);
+			Replay nested = used.get(sequence);
+			if (nested == null && iterators != null) {
+				nested = iterators.get(sequence);
 			}
-			if (value == null || value.source != iterator) {
-				value = new Captured(iterator, writer().withAttribute(Sequence.class, iterator));
+			if (nested == null) {
+				nested = new Replay();
 			}
-			used.put(sequence, value);
-			return value;
+			used.put(sequence, nested);
+			return nested.encodeCursor(iterator);
+		}
+
+		private String encodeCursor(Object iterator) throws IOException {
+			if (cursor == null || cursor.source != iterator) {
+				cursor = new Captured(iterator, writer().withAttribute(Sequence.class, iterator));
+			}
+			if (cursor.json != null) {
+				return cursor.json;
+			}
+			final String encoded = cursor.json();
+			commit();
+			return encoded;
 		}
 
 		public void finish(Attribute[] attributes) {
