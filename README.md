@@ -469,6 +469,12 @@ Replacing an array or one of its entries does not replace the retry queue. A for
 can change goal properties before retrying. The default writer reads the edited map and reuses the data
 from unchanged iterators, including one-shot items inside maps returned by a repeatable iterable.
 
+With the default serializer, the built-in publisher reuses each measured goal throughout a publish,
+including local splits and retries after HTTP 413. If delivery fails, the next publish or close reads
+repeatable nested values again. For example, you can clear an oversized list after a failed publish
+and retry. The SDK keeps the items from unchanged one-shot iterators. If an iterator itself exceeded
+the limit or failed partway through encoding, reusing it fails instead of sending its remaining items.
+
 The built-in publisher captures complex attribute values once per publish when using the default serializer,
 including an explicitly configured `new DefaultContextEventSerializer()`. Split publish notifications with this
 serializer contain separate JSON copies of complex attributes and goal properties, so changing one

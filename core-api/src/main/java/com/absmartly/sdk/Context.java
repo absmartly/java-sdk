@@ -1355,7 +1355,11 @@ public class Context implements Closeable {
 				if (index < exposureCount) {
 					exposures.add(snapshot.exposures[index]);
 				} else {
-					goals.add(snapshot.goals[index - exposureCount]);
+					final GoalAchievement goal = snapshot.goals[index - exposureCount];
+					if (builtInPublisher_) {
+						PublishSizeLimit.retry(goal);
+					}
+					goals.add(goal);
 				}
 			}
 			eventLock_.lock();

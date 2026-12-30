@@ -885,6 +885,93 @@ class ContextTest extends TestUtils {
 		}
 	}
 
+	@ParameterizedTest
+	@CsvSource({"properties, false", "properties, true", "envelope, true", "413, true", "503, true"})
+	void builtInRetryReadsCorrectedListsAndKeepsOneShotItems(String rejection, boolean withItems) throws Exception {
+		final boolean local = rejection.equals("properties") || rejection.equals("envelope");
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, rejection.equals("envelope"),
+				local ? 200 : Integer.parseInt(rejection), 200);
+		final List<String> values = new ArrayList<>();
+		final int limit = 10 * 1024 * 1024;
+		final char[] padding = new char[local ? limit - (rejection.equals("envelope") ? 128 : 0) : 1];
+		Arrays.fill(padding, 'x');
+		values.add(new String(padding));
+		final Map<String, Object> properties = mapOf("values", values);
+		if (withItems) {
+			final List<Map<String, Object>> rows = Arrays.asList(mapOf("items", Arrays.asList("sku1").iterator()));
+			properties.put("cart", (Iterable<Map<String, Object>>) rows::iterator);
+		}
+		final Context context = createReadyContext();
+		context.track("cart", properties);
+		assertThrows(ExecutionException.class, () -> context.publishAsync().get(10, TimeUnit.SECONDS));
+		assertEquals(1, context.getPendingCount());
+		assertEquals(local ? 0 : 1, requests.size());
+		if (!local) {
+			assertTrue(requests.get(0).contains("\"values\":[\"x\"]"));
+		}
+		values.clear();
+		if (local) {
+			context.closeAsync().get(10, TimeUnit.SECONDS);
+		} else {
+			context.publishAsync().get(5, TimeUnit.SECONDS);
+			context.closeAsync().get(5, TimeUnit.SECONDS);
+		}
+		assertEquals(0, context.getPendingCount());
+		assertEquals(local ? 1 : 2, requests.size());
+		final String accepted = requests.get(requests.size() - 1);
+		assertTrue(accepted.contains("\"values\":[]"));
+		if (withItems) {
+			assertTrue(accepted.contains("\"cart\":[{\"items\":[\"sku1\"]}]"));
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void builtInSplitsKeepMeasuredValuesUntilPublishEnds(boolean local) throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, false, local ? 200 : 413, 200, 200);
+		final List<Object> values = new ArrayList<>();
+		final BigDecimal price = new BigDecimal("9007199254740993.25");
+		values.add(price);
+		final List<PublishEvent> observed = new ArrayList<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Publish) {
+				observed.add((PublishEvent) data);
+				values.clear();
+			}
+		};
+		final Context context = createReadyContext();
+		final char[] padding = new char[local ? 9 * 1024 * 1024 : 0];
+		Arrays.fill(padding, 'x');
+		context.track("padding", mapOf("value", new String(padding)));
+		context.track("cart", mapOf("values", values));
+		context.publishAsync().get(10, TimeUnit.SECONDS);
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(local ? 2 : 3, requests.size());
+		assertTrue(requests.get(requests.size() - 1).contains("\"values\":[9007199254740993.25]"));
+		assertEquals(2, observed.size());
+		assertEquals(Arrays.asList(price), observed.get(1).goals[0].properties.get("values"));
+		assertTrue(values.isEmpty());
+	}
+
+	@Test
+	void builtInRetryCannotSendOnlyTheTailOfABrokenIterator() {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, false, 200);
+		final Context context = createReadyContext();
+		final List<Object> items = new ArrayList<>();
+		items.add("sku1");
+		items.add(new Object());
+		items.add("sku2");
+		context.track("cart", mapOf("items", items.iterator()));
+		for (int i = 0; i < 2; i++) {
+			assertThrows(CompletionException.class, () -> context.publishAsync().join());
+			assertEquals(1, context.getPendingCount());
+			assertTrue(requests.isEmpty());
+		}
+	}
+
 	@Test
 	void oversizedIteratorCannotBecomeAnEmptySuccessfulRetry() {
 		final HTTPClient http = mock(HTTPClient.class);

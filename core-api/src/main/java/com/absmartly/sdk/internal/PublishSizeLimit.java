@@ -55,8 +55,6 @@ public final class PublishSizeLimit extends RuntimeException {
 		private static final ObjectMapper MAPPER = notificationMapper();
 	}
 
-	private static final ObjectWriter WRITER = new ObjectMapper().registerModule(valueModule()).writer();
-
 	private static ObjectMapper notificationMapper() {
 		final SimpleModule module = new SimpleModule();
 		module.addDeserializer(Number.class, new JsonDeserializer<Number>() {
@@ -155,6 +153,14 @@ public final class PublishSizeLimit extends RuntimeException {
 		}
 	}
 
+	public static void retry(GoalAchievement goal) {
+		if (goal.properties instanceof GoalProperties) {
+			final GoalProperties properties = (GoalProperties) goal.properties;
+			properties.snapshot = null;
+			properties.numbers = null;
+		}
+	}
+
 	public static void release(PublishEvent part, boolean split) throws IOException {
 		if (part.attributes != null) {
 			for (Attribute attr : part.attributes) {
@@ -176,6 +182,7 @@ public final class PublishSizeLimit extends RuntimeException {
 
 	public static final class Replay {
 		private static final ObjectWriter REPLAY_WRITER = replayWriter();
+		private static final String INCOMPLETE = "";
 		private final ReferenceQueue<Object> stale = new ReferenceQueue<Object>();
 		private final Map<Cursor, String> iterators = new HashMap<Cursor, String>();
 
@@ -259,12 +266,16 @@ public final class PublishSizeLimit extends RuntimeException {
 			removeStaleCursors();
 			final Cursor key = new Cursor(iterator, stale);
 			final String saved = iterators.get(key);
+			if (INCOMPLETE.equals(saved)) {
+				throw new IOException("Cannot replay a partially encoded iterator");
+			}
 			if (saved != null) {
 				return saved;
 			}
 			if (iterators.containsKey(key)) {
 				throw new PublishSizeLimit();
 			}
+			iterators.put(key, INCOMPLETE);
 			try {
 				final String json = new Captured(iterator, writer().withAttribute(Sequence.class, iterator)).json();
 				iterators.put(key, json);
@@ -319,23 +330,24 @@ public final class PublishSizeLimit extends RuntimeException {
 
 	private static final class GoalProperties extends AbstractMap<String, Object> {
 		private final Map<String, Object> source;
-		private final Captured snapshot;
-		private final Replay replay;
+		private final boolean forwarding;
+		private final Replay replay = new Replay();
+		private Captured snapshot;
 		private Map<String, Object> numbers;
 
 		GoalProperties(Map<String, Object> source, boolean forwarding) {
 			this.source = source;
-			snapshot = forwarding ? null : new Captured(source, WRITER);
-			replay = forwarding ? new Replay() : null;
-			if (!forwarding) {
-				for (Entry<String, Object> entry : source.entrySet()) {
-					final Object value = entry.getValue();
-					if (value instanceof Number && !complex(value)) {
-						if (numbers == null) {
-							numbers = new HashMap<String, Object>();
-						}
-						numbers.put(entry.getKey(), value);
+			this.forwarding = forwarding;
+		}
+
+		private void captureNumbers() {
+			for (Entry<String, Object> entry : source.entrySet()) {
+				final Object value = entry.getValue();
+				if (value instanceof Number && !complex(value)) {
+					if (numbers == null) {
+						numbers = new HashMap<String, Object>();
 					}
+					numbers.put(entry.getKey(), value);
 				}
 			}
 		}
@@ -360,10 +372,14 @@ public final class PublishSizeLimit extends RuntimeException {
 		}
 
 		private synchronized String json() throws IOException {
-			if (snapshot != null) {
-				return snapshot.json();
+			if (forwarding) {
+				return new Captured(source, replay.writer()).json();
 			}
-			return new Captured(source, replay.writer()).json();
+			if (snapshot == null) {
+				captureNumbers();
+				snapshot = new Captured(source, replay.writer());
+			}
+			return snapshot.json();
 		}
 	}
 
