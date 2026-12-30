@@ -1004,6 +1004,50 @@ class ContextTest extends TestUtils {
 	}
 
 	@Test
+	void concurrentPublishCannotDiscardAnErrorListenersRetryAfterLoadFailure() throws Exception {
+		final RuntimeException loadFailure = new RuntimeException("load failed");
+		final CompletableFuture<Void> entered = new CompletableFuture<>();
+		final CompletableFuture<Void> resume = new CompletableFuture<>();
+		final AtomicReference<CompletableFuture<Void>> close = new AtomicReference<>();
+		eventLogger = (context, type, data) -> {
+			if (type == ContextEventLogger.EventType.Error && data != loadFailure) {
+				entered.complete(null);
+				resume.join();
+				close.set(context.closeAsync());
+			}
+		};
+		final List<String> requests = new ArrayList<>();
+		final CompletableFuture<HTTPClient.Response> first = new CompletableFuture<>();
+		final HTTPClient.Response accepted = mock(HTTPClient.Response.class);
+		final Context context = loadingContextWithDelayedPublish(requests, first, accepted);
+		context.track("first", null);
+		final CompletableFuture<Void> initial = context.publishAsync();
+		dataFuture.completeExceptionally(loadFailure);
+		context.waitUntilReady();
+		assertTrue(context.isFailed());
+		context.track("afterFailure", null);
+		context.getTreatment("failedExperiment");
+		new Thread(() -> first.completeExceptionally(new RuntimeException("offline"))).start();
+		final CompletableFuture<Void> concurrent;
+		try {
+			entered.get(5, TimeUnit.SECONDS);
+			concurrent = context.publishAsync();
+			assertFalse(concurrent.isDone());
+		} finally {
+			resume.complete(null);
+		}
+		assertThrows(ExecutionException.class, () -> initial.get(5, TimeUnit.SECONDS));
+		assertThrows(ExecutionException.class, () -> concurrent.get(5, TimeUnit.SECONDS));
+		close.get().get(5, TimeUnit.SECONDS);
+		assertTrue(context.isClosed());
+		assertEquals(2, requests.size());
+		assertTrue(requests.get(1).contains("first"));
+		assertFalse(requests.get(1).contains("afterFailure"));
+		assertFalse(requests.get(1).contains("failedExperiment"));
+		assertEquals(0, context.getPendingCount());
+	}
+
+	@Test
 	void errorCallbacksCanRequestSuccessiveRetriesOrClose() throws Exception {
 		for (String action : Arrays.asList("publish", "close", "recovered", "offline")) {
 			final List<String> requests = new ArrayList<>();
