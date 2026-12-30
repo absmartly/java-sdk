@@ -688,7 +688,9 @@ public class Context implements Closeable {
 				throw error;
 			}
 			pendingCount_.incrementAndGet();
-			exposures_.add(exposure);
+			if (!failed_) {
+				exposures_.add(exposure);
+			}
 		} finally {
 			eventLock_.unlock();
 		}
@@ -810,7 +812,9 @@ public class Context implements Closeable {
 			eventLock_.lock();
 			checkNotClosed();
 			pendingCount_.incrementAndGet();
-			achievements_.add(achievement);
+			if (!failed_) {
+				achievements_.add(achievement);
+			}
 		} finally {
 			eventLock_.unlock();
 		}
@@ -980,6 +984,18 @@ public class Context implements Closeable {
 		final boolean goalsFirst;
 		eventLock_.lock();
 		try {
+			if (failed_ && reserved == null && !scheduledPublish_) {
+				if (errorRetry_ != null) {
+					return callerFuture(errorRetry_);
+				}
+				if (followUp_ != null) {
+					return callerFuture(followUp_);
+				}
+				exposures_.clear();
+				achievements_.clear();
+				pendingCount_.set(0);
+				deferredExposures_ = deferredGoals_ = resume_ = 0;
+			}
 			if (reserved == null && publishing_ != null) {
 				if (scheduledPublish_ || pendingCount_.get() == 0) {
 					return callerFuture(publishing_);
@@ -997,12 +1013,6 @@ public class Context implements Closeable {
 				return callerFuture(followUp_);
 			}
 			scheduledPublish_ = false;
-			if (failed_ && reserved == null) {
-				exposures_.clear();
-				achievements_.clear();
-				pendingCount_.set(0);
-				deferredExposures_ = deferredGoals_ = resume_ = 0;
-			}
 			if (reserved == null && pendingCount_.get() == 0) {
 				return Futures.completed(null);
 			}
