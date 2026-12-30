@@ -301,13 +301,22 @@ context.publish();                // or publishAsync()
 int pending = context.pendingEventCount();
 ```
 
-A failed publish throws (the blocking form) or fails the future with the transport's `ABsmartlyException`, and the
-events stay queued for the next attempt.
+The SDK sends large queues as sequential requests. It targets 9 MiB of UTF-8 JSON per request and budgets
+9,000 messages, counting each event once per unit. A single event can use the full 10 MiB body limit.
+If the collector replies with HTTP 413, the SDK tries smaller batches. It keeps an event that cannot fit
+on its own pending, reports a failed publish and lets other events through. Two consecutive single-event
+413 responses stop that publish attempt.
+
+Each accepted request emits its own publish event. If a later request fails, only rejected and unsent events
+return to the queue ahead of newly tracked events. Retry by publishing again. A timeout after the collector
+accepted a request can still cause duplicates. The queue lives in memory and can grow during a prolonged outage.
+
+A failed publish throws `ABsmartlyException` or completes the returned future exceptionally.
 
 ### Closing
 
 `close()` (or `closeAsync()`) publishes the pending events and seals the context: methods that would queue an event
-then throw `ContextClosedException`. Use try-with-resources. `close()` is idempotent; if its publish fails, the events
+then throw `ContextClosedException`. Use try-with-resources. `close()` is idempotent; if its publish fails, unconfirmed events
 stay queued and the context stays open so you can retry.
 
 ### Events

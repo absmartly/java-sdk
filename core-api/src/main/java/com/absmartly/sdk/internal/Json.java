@@ -79,6 +79,15 @@ public final class Json {
 		return new String(encodeBytes(value), StandardCharsets.UTF_8);
 	}
 
+	public static byte[] encodePublish(final Object value, boolean singleton) {
+		try {
+			return PublishSizeLimit.encode(WRITER, value, singleton);
+		} catch (IOException e) {
+			throw new DecodingException("Failed to encode " + value.getClass().getSimpleName() + ": " + e.getMessage(),
+					e);
+		}
+	}
+
 	public static byte[] encodeBytes(final Object value) {
 		try {
 			return WRITER.writeValueAsBytes(value);
