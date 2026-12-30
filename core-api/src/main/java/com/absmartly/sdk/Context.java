@@ -28,6 +28,7 @@ import com.absmartly.sdk.internal.Algorithm;
 import com.absmartly.sdk.internal.AsyncExecutor;
 import com.absmartly.sdk.internal.Concurrency;
 import com.absmartly.sdk.internal.Futures;
+import com.absmartly.sdk.internal.PublishSizeLimit;
 import com.absmartly.sdk.internal.SdkVersion;
 import com.absmartly.sdk.internal.SwitchbackAssigner;
 import com.absmartly.sdk.internal.SwitchbackAttributePath;
@@ -1014,64 +1015,7 @@ public class Context implements Closeable {
 					event.exposures = exposures;
 					event.goals = achievements;
 
-					final Exposure[] finalExposures = exposures;
-					final GoalAchievement[] finalAchievements = achievements;
-					final int finalEventCount = eventCount;
-
-					final Function<Throwable, Void> onPublishFailure = new Function<Throwable, Void>() {
-						@Override
-						public Void apply(Throwable throwable) {
-							try {
-								eventLock_.lock();
-								if (finalExposures != null) {
-									for (int i = finalExposures.length - 1; i >= 0; i--) {
-										exposures_.add(0, finalExposures[i]);
-									}
-								}
-								if (finalAchievements != null) {
-									for (int i = finalAchievements.length - 1; i >= 0; i--) {
-										achievements_.add(0, finalAchievements[i]);
-									}
-								}
-								pendingCount_.addAndGet(finalEventCount);
-							} finally {
-								eventLock_.unlock();
-							}
-
-							try {
-								Context.this.logError(throwable);
-							} catch (final Throwable ignored) {
-								// diagnostic logger failures must not affect publish accounting
-							}
-							result.completeExceptionally(throwable);
-							return null;
-						}
-					};
-
-					final CompletableFuture<Void> publishResult;
-					try {
-						publishResult = eventHandler_.publish(this, event);
-					} catch (final Throwable throwable) {
-						onPublishFailure.apply(throwable);
-						return callerResult;
-					}
-
-					// The Publish log event runs in its own stage so a logger exception cannot be
-					// mistaken for a publisher failure and trigger event restoration.
-					publishResult.thenRunAsync(new Runnable() {
-						@Override
-						public void run() {
-							try {
-								Context.this.logEvent(ContextEventLogger.EventType.Publish, event);
-							} catch (final Throwable ignored) {
-								// diagnostic logger failures must not affect publish accounting
-							} finally {
-								result.complete(null);
-							}
-						}
-					}, AsyncExecutor.get());
-
-					publishResult.exceptionally(onPublishFailure);
+					new PublishBatches(event, eventCount, result).run();
 
 					return callerResult;
 				}
@@ -1088,6 +1032,152 @@ public class Context implements Closeable {
 		}
 
 		return Futures.completed(null);
+	}
+
+	private final class PublishBatches implements Runnable {
+		private final PublishEvent snapshot;
+		private final int total;
+		private final int exposureCount;
+		private final int maxCount;
+		private final CompletableFuture<Void> result;
+		private final BitSet rejected = new BitSet();
+		private int offset;
+		private int width;
+		private int consecutiveRejections;
+		private int remoteLimit;
+		private Throwable firstRejection;
+
+		PublishBatches(PublishEvent snapshot, int total, CompletableFuture<Void> result) {
+			this.snapshot = snapshot;
+			this.total = total;
+			this.result = result;
+			exposureCount = snapshot.exposures == null ? 0 : snapshot.exposures.length;
+			maxCount = Math.max(1, 9000 / Math.max(1, snapshot.units.length));
+			remoteLimit = maxCount;
+			width = Math.min(total, maxCount);
+		}
+
+		private PublishEvent batch() {
+			if (width == total) {
+				return snapshot;
+			}
+			final PublishEvent part = new PublishEvent();
+			part.hashed = snapshot.hashed;
+			part.units = snapshot.units;
+			part.publishedAt = snapshot.publishedAt;
+			part.attributes = snapshot.attributes;
+			final int end = offset + width;
+			if (offset < exposureCount) {
+				part.exposures = Arrays.copyOfRange(snapshot.exposures, offset, Math.min(end, exposureCount));
+			}
+			if (end > exposureCount) {
+				part.goals = Arrays.copyOfRange(snapshot.goals, Math.max(offset - exposureCount, 0),
+						end - exposureCount);
+			}
+			return part;
+		}
+
+		@Override
+		public void run() {
+			try {
+				final PublishEvent part = batch();
+				eventHandler_.publish(Context.this, part).handle(new BiFunction<Void, Throwable, Void>() {
+					@Override
+					public Void apply(Void ignored, Throwable failure) {
+						if (failure != null) {
+							failed(failure);
+						} else {
+							AsyncExecutor.get().execute(new Runnable() {
+								@Override
+								public void run() {
+									try {
+										logEvent(ContextEventLogger.EventType.Publish, part);
+									} catch (Throwable ignored) {}
+									offset += width;
+									if (consecutiveRejections > 0) {
+										remoteLimit = maxCount;
+										consecutiveRejections = 0;
+									}
+									width = Math.min(remoteLimit, width * 2);
+									next();
+								}
+							});
+						}
+						return null;
+					}
+				});
+			} catch (Throwable failure) {
+				failed(failure);
+			}
+		}
+
+		private void failed(Throwable failure) {
+			Throwable cause = failure;
+			while (cause instanceof CompletionException && cause.getCause() != null) {
+				cause = cause.getCause();
+			}
+			final boolean remote = cause instanceof Client.PayloadTooLarge;
+			if (!remote && !(cause instanceof PublishSizeLimit)) {
+				finish(failure);
+				return;
+			}
+			if (width > 1) {
+				width /= 2;
+				if (remote) {
+					remoteLimit = width;
+				}
+				AsyncExecutor.get().execute(this);
+				return;
+			}
+			if (firstRejection == null) {
+				firstRejection = failure;
+			}
+			rejected.set(offset++);
+			if (remote && ++consecutiveRejections >= 2) {
+				finish(firstRejection);
+				return;
+			}
+			width = 1;
+			next();
+		}
+
+		private void next() {
+			if (offset == total) {
+				finish(firstRejection);
+			} else {
+				width = Math.min(width, total - offset);
+				AsyncExecutor.get().execute(this);
+			}
+		}
+
+		private void finish(Throwable failure) {
+			if (failure == null) {
+				result.complete(null);
+				return;
+			}
+			final List<Exposure> exposures = new ArrayList<Exposure>();
+			final List<GoalAchievement> goals = new ArrayList<GoalAchievement>();
+			rejected.set(offset, total);
+			for (int index = rejected.nextSetBit(0); index >= 0; index = rejected.nextSetBit(index + 1)) {
+				if (index < exposureCount) {
+					exposures.add(snapshot.exposures[index]);
+				} else {
+					goals.add(snapshot.goals[index - exposureCount]);
+				}
+			}
+			eventLock_.lock();
+			try {
+				exposures_.addAll(0, exposures);
+				achievements_.addAll(0, goals);
+				pendingCount_.addAndGet(exposures.size() + goals.size());
+			} finally {
+				eventLock_.unlock();
+			}
+			try {
+				logError(failure);
+			} catch (Throwable ignored) {}
+			result.completeExceptionally(failure);
+		}
 	}
 
 	private void checkNotClosed() {

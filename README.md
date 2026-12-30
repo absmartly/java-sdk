@@ -450,6 +450,19 @@ You can explicitly call the `publish()` or `publishAsync()` methods.
 context.publish();
 ```
 
+The SDK sends large queues as sequential requests. It targets 9 MiB of UTF-8 JSON per request and budgets
+9,000 messages, counting each event once per unit. A single event can use the full 10 MiB body limit.
+If the collector replies with HTTP 413, the SDK tries smaller batches. It keeps an event that cannot fit
+on its own pending, reports a failed publish and lets other events through. Two consecutive single-event
+413 responses stop that publish attempt.
+
+Each accepted request emits its own publish event. If a later request fails, only rejected and unsent events
+return to the queue ahead of newly tracked events. Retry by publishing again. A timeout after the collector
+accepted a request can still cause duplicates. The queue lives in memory and can grow during a prolonged outage.
+
+A custom `ContextEventHandler` controls its own serialisation and network limits. The built-in client checks
+the final byte count even when you supply a custom serialiser.
+
 ### Finalizing
 
 The `close()` and `closeAsync()` methods will ensure all events have been published to the A/B Smartly collector, like `publish()`, and will also "seal" the context, throwing an error if any method that could generate an event is called.
@@ -522,7 +535,7 @@ contextConfig.setEventLogger(new CustomEventLogger());
 | `Error`    | `Context` receives an error                                | `Throwable` object                     |
 | `Ready`    | `Context` turns ready                                      | `ContextData` used to initialize       |
 | `Refresh`  | `Context.refresh()` method succeeds                        | `ContextData` used to refresh          |
-| `Publish`  | `Context.publish()` method succeeds                        | `PublishEvent` sent to collector       |
+| `Publish`  | An individual publish request succeeds                        | `PublishEvent` sent to collector       |
 | `Exposure` | `Context.getTreatment()` succeeds on first exposure        | `Exposure` enqueued for publishing     |
 | `Goal`     | `Context.track()` method succeeds                          | `GoalAchievement` enqueued for publishing |
 | `Close`    | `Context.close()` method succeeds the first time           | `null`                                 |

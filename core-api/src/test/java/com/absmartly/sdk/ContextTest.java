@@ -180,6 +180,110 @@ class ContextTest extends TestUtils {
 	}
 
 	@Test
+	void publishBatchesRespectUnitFanOutAndRestoreOnlyUnacknowledgedEvents() {
+		final Context context = createReadyContext();
+		final List<PublishEvent> attempts = new ArrayList<>();
+		final CompletableFuture<Void> first = new CompletableFuture<>();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			attempts.add(invocation.getArgument(1));
+			if (attempts.size() == 1) {
+				return first;
+			}
+			return attempts.size() == 2 ? failedFuture(new RuntimeException("offline"))
+					: CompletableFuture.completedFuture(null);
+		});
+		context.getTreatment("exp_test_ab");
+		for (int i = 0; i < 3001; i++) {
+			context.track("goal" + i, null);
+		}
+		final CompletableFuture<Void> sent = context.publishAsync();
+		assertEquals(1, attempts.size());
+		assertEquals(1, attempts.get(0).exposures.length);
+		assertEquals(2999, attempts.get(0).goals.length);
+		context.track("new", null);
+		first.complete(null);
+		assertThrows(CompletionException.class, sent::join);
+		assertEquals(2, attempts.size());
+		assertEquals(3, context.getPendingCount());
+		context.publish();
+		assertEquals(3, attempts.size());
+		assertNull(attempts.get(2).exposures);
+		assertEquals(Arrays.asList("goal2999", "goal3000", "new"),
+				Arrays.stream(attempts.get(2).goals).map(goal -> goal.name).collect(Collectors.toList()));
+		assertEquals(0, context.getPendingCount());
+	}
+
+	@Test
+	void publishBisects413AndKeepsOnlyTheRejectedSingleton() {
+		final Context context = createReadyContext();
+		final List<String> delivered = new ArrayList<>();
+		when(eventHandler.publish(any(), any())).thenAnswer(invocation -> {
+			final PublishEvent part = invocation.getArgument(1);
+			if (part.goals.length > 1 || part.goals[0].name.equals("too-large")) {
+				return failedFuture(new Client.PayloadTooLarge("too large"));
+			}
+			delivered.add(part.goals[0].name);
+			return CompletableFuture.completedFuture(null);
+		});
+		context.track("before", null);
+		context.track("too-large", null);
+		context.track("after", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertEquals(Arrays.asList("before", "after"), delivered);
+		assertEquals(1, context.getPendingCount());
+		verify(eventLogger, Mockito.times(2)).handleEvent(eq(context), eq(ContextEventLogger.EventType.Publish), any());
+		Mockito.doAnswer(invocation -> {
+			final PublishEvent part = invocation.getArgument(1);
+			delivered.add(part.goals[0].name);
+			return CompletableFuture.completedFuture(null);
+		}).when(eventHandler).publish(any(), any());
+		context.publish();
+		assertEquals(Arrays.asList("before", "after", "too-large"), delivered);
+	}
+
+	@Test
+	void publishStopsOnRepeatedSingletonRejections() {
+		final Context context = createReadyContext();
+		when(eventHandler.publish(any(), any())).thenReturn(failedFuture(new Client.PayloadTooLarge("too large")));
+		for (int i = 0; i < 8; i++) {
+			context.track("goal" + i, null);
+		}
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		verify(eventHandler, Mockito.times(5)).publish(any(), any());
+		assertEquals(8, context.getPendingCount());
+	}
+
+	@Test
+	void publishMeasuresUtf8AndPreservesCompatibleSingletons() {
+		final List<Integer> sizes = new ArrayList<>();
+		final HTTPClient http = mock(HTTPClient.class);
+		final HTTPClient.Response accepted = mock(HTTPClient.Response.class);
+		when(accepted.getStatusCode()).thenReturn(200);
+		when(http.put(any(), any(), any(), any())).thenAnswer(invocation -> {
+			sizes.add(((byte[]) invocation.getArgument(3)).length);
+			return CompletableFuture.completedFuture(accepted);
+		});
+		eventHandler = new DefaultContextEventHandler(
+				Client.create(ClientConfig.create().setEndpoint("https://localhost/v1")
+						.setAPIKey("test").setApplication("app").setEnvironment("dev"), http));
+		final Context context = createReadyContext();
+		final char[] value = new char[5 * 1024 * 1024 - 1024];
+		Arrays.fill(value, 'é');
+		context.track("large", mapOf("value", new String(value)));
+		context.track("small", null);
+		context.publish();
+		assertEquals(2, sizes.size());
+		assertTrue(sizes.get(0) > 9 * 1024 * 1024 && sizes.get(0) <= 10 * 1024 * 1024);
+		assertTrue(sizes.get(1) < 1024);
+		context.track("oversized", mapOf("value", new String(value) + new String(value, 0, 2048)));
+		context.track("valid", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertEquals(3, sizes.size());
+		assertTrue(sizes.get(2) < 1024);
+		assertEquals(1, context.getPendingCount());
+	}
+
+	@Test
 	void constructorSetsOverrides() {
 		final Map<String, Integer> overrides = mapOf(
 				"exp_test", 2,
