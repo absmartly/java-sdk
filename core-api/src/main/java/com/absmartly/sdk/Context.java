@@ -1069,11 +1069,9 @@ public class Context implements Closeable {
 		final boolean automatic;
 		eventLock_.lock();
 		try {
-			if (errorRetry_ == result) {
-				errorRetry_ = null;
-			}
 			waiting = followUp_;
 			next = failure == null ? waiting : errorRetry_;
+			errorRetry_ = null;
 			automatic = automaticFollowUp_;
 			followUp_ = null;
 			automaticFollowUp_ = false;

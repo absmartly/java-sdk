@@ -464,9 +464,10 @@ With the built-in publisher, concurrent calls share one follow-up request sequen
 If a timer fires during a publish that fails, new events get one more automatic attempt after the publish delay.
 The default HTTP client uses a 30-second response timeout for PUT requests.
 Close waits for an active publish. If it fails, close also fails and leaves the
-context open for another attempt. Calling `close()` or `publish()` from the publish or publish-error
+context open for another attempt. While the context is open, calling `close()` or `publish()` from the publish or publish-error
 logger starts the operation without waiting on the callback itself. Use the async forms to observe completion.
 
+Limit retries requested by an error callback. Each failed retry can invoke the callback again.
 Inside a publish or publish-error callback, do not block on a publish or close future. It may need
 that callback to return before it can complete.
 
