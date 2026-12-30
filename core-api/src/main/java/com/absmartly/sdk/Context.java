@@ -1272,12 +1272,12 @@ public final class Context implements AutoCloseable {
 				event.goals = achievements_.toArray(new GoalAchievement[0]);
 				achievements_.clear();
 			}
-			final int count = pendingCount_.getAndSet(0);
+			pendingCount_.set(0);
 			deferredExposures = deferredExposures_;
 			deferredGoals = deferredGoals_;
 			resume = resume_;
 			final int deferred = deferredExposures + deferredGoals;
-			turn = priorityRetry_ && deferred > 0 && deferred < count ? retryTurn_ : -1;
+			turn = priorityRetry_ && deferred > 0 ? retryTurn_ : -1;
 			if (turn >= 0) {
 				final int cycle = deferredExposures > 0 && deferredGoals > 0
 						? 2 * Math.max(deferredExposures, deferredGoals)
@@ -1502,10 +1502,10 @@ public final class Context implements AutoCloseable {
 			}
 			if (remote) {
 				remoteFailure = failure;
-				if (!retrying) {
-					goalsFirst = offset < exposureCount;
-					priorityRetry = !previous.isEmpty();
-				}
+			}
+			if (!retrying) {
+				goalsFirst = offset < exposureCount;
+				priorityRetry = !previous.isEmpty();
 			}
 			if (width > 1) {
 				width /= 2;
