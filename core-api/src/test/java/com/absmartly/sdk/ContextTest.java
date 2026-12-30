@@ -403,6 +403,15 @@ class ContextTest extends TestUtils {
 
 	@Test
 	void reachesDeferredGoalsWhenRejectedExposuresKeepArriving() {
+		assertDeferredGoalDelivery(1);
+	}
+
+	@Test
+	void reachesDeferredGoalsWhenRetriesAlternateWithNewRejectedExposures() {
+		assertDeferredGoalDelivery(2);
+	}
+
+	private void assertDeferredGoalDelivery(int period) {
 		final CompletableFuture<Void> rejected = rejectedPublish();
 		final Context context = createReadyContext();
 		final List<String> accepted = new ArrayList<>();
@@ -422,12 +431,16 @@ class ContextTest extends TestUtils {
 		context.track("recover", null);
 		assertThrows(CompletionException.class, () -> context.publishAsync().join());
 		recovered.set(true);
-		for (int i = 0; i < 7; i++) {
-			context.getTreatment("experiment-" + i);
+		for (int i = 0; i < 12; i++) {
+			if (i % period == 0) {
+				for (int j = 0; j < period; j++) {
+					context.getTreatment("experiment-" + i + "-" + j);
+				}
+			}
 			assertThrows(CompletionException.class, () -> context.publishAsync().join());
 		}
 		assertEquals(Arrays.asList("recover"), accepted);
-		assertEquals(8, context.getPendingCount());
+		assertEquals(13, context.getPendingCount());
 	}
 
 	@Test
