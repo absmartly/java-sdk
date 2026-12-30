@@ -1267,7 +1267,7 @@ public class Context implements Closeable {
 				cause = cause.getCause();
 			}
 			final boolean remote = cause instanceof Client.PayloadTooLarge;
-			if (!builtInPublisher_ || (!remote && !(cause instanceof PublishSizeLimit))) {
+			if (!builtInPublisher_ || (!remote && !PublishSizeLimit.canSplit(cause))) {
 				finish(failure);
 				return;
 			}

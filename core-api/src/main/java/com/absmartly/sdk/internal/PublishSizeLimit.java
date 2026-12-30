@@ -47,6 +47,18 @@ public final class PublishSizeLimit extends RuntimeException {
 		super("Publish request exceeds the collector body limit");
 	}
 
+	private static final class IncompleteIterator extends IllegalStateException {
+		private static final long serialVersionUID = 1L;
+
+		IncompleteIterator() {
+			super("Cannot replay a partially encoded iterator");
+		}
+	}
+
+	public static boolean canSplit(Throwable failure) {
+		return failure instanceof PublishSizeLimit || failure instanceof IncompleteIterator;
+	}
+
 	public static int bytes(boolean singleton) {
 		return (singleton ? 10 : 9) * 1024 * 1024;
 	}
@@ -267,7 +279,7 @@ public final class PublishSizeLimit extends RuntimeException {
 			final Cursor key = new Cursor(iterator, stale);
 			final String saved = iterators.get(key);
 			if (INCOMPLETE.equals(saved)) {
-				throw new IOException("Cannot replay a partially encoded iterator");
+				throw new IncompleteIterator();
 			}
 			if (saved != null) {
 				return saved;
@@ -406,8 +418,8 @@ public final class PublishSizeLimit extends RuntimeException {
 			writer.writeValue(output, payload);
 			return output.toByteArray();
 		} catch (IOException error) {
-			if (error.getCause() instanceof PublishSizeLimit) {
-				throw (PublishSizeLimit) error.getCause();
+			if (canSplit(error.getCause())) {
+				throw (RuntimeException) error.getCause();
 			}
 			throw error;
 		}

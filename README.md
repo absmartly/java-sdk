@@ -456,7 +456,7 @@ If the collector replies with HTTP 413, the SDK tries smaller batches. It keeps 
 on its own pending, reports a failed publish and lets other events through. Later publishes favour new and untried events.
 If these also exceed a local or remote size limit, the next publish reserves a turn for a previously rejected event.
 This can change delivery order.
-Two consecutive single-event size failures stop that publish attempt, including local encoding limits.
+Two consecutive single-event rejections for size or incomplete iterator data stop that publish attempt.
 After the first remote 413 the SDK makes at most 32 more batch attempts per publish. If any events remain,
 the publish fails. Several publishes may be needed to reach all deliverable events. Interrupted retries resume
 with the remaining deferred events.
@@ -472,8 +472,10 @@ from unchanged iterators, including one-shot items inside maps returned by a rep
 With the default serializer, the built-in publisher reuses each measured goal throughout a publish,
 including local splits and retries after HTTP 413. If delivery fails, the next publish or close reads
 repeatable nested values again. For example, you can clear an oversized list after a failed publish
-and retry. The SDK keeps the items from unchanged one-shot iterators. If an iterator itself exceeded
-the limit or failed partway through encoding, reusing it fails instead of sending its remaining items.
+and retry. The SDK keeps unchanged one-shot items in ordinary maps and sequences. Use repeatable
+values for bean fields and polymorphic sequences. If an iterator itself exceeded the limit or failed
+partway through encoding, reusing it fails. A later publish can isolate the failed goal and deliver
+other goals without sending a partial sequence.
 
 The built-in publisher captures complex attribute values once per publish when using the default serializer,
 including an explicitly configured `new DefaultContextEventSerializer()`. Split publish notifications with this
@@ -482,7 +484,7 @@ notification cannot change the next request. Immutable numbers in top-level goal
 Mutable numbers such as `AtomicInteger` are captured by value.
 The copies preserve the numeric values sent, including large integers and precise decimals. Java types can
 differ from the original values. Jackson still controls the encoding of annotated bean fields.
-Use repeatable values for bean fields, polymorphic sequences and attributes passed to a custom handler.
+Use repeatable attribute values when supplying a custom handler.
 Custom serializers and supplied Jackson writers still control how they encode the original values.
 
 With the built-in publisher, concurrent calls share one follow-up request sequence for new events.

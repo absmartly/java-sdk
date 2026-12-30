@@ -965,10 +965,18 @@ class ContextTest extends TestUtils {
 		items.add(new Object());
 		items.add("sku2");
 		context.track("cart", mapOf("items", items.iterator()));
+		context.track("valid", null);
+		assertThrows(CompletionException.class, () -> context.publishAsync().join());
+		assertEquals(2, context.getPendingCount());
+		assertTrue(requests.isEmpty());
 		for (int i = 0; i < 2; i++) {
-			assertThrows(CompletionException.class, () -> context.publishAsync().join());
+			final CompletionException failure = assertThrows(CompletionException.class,
+					() -> context.publishAsync().join());
+			assertEquals("Cannot replay a partially encoded iterator", failure.getCause().getMessage());
 			assertEquals(1, context.getPendingCount());
-			assertTrue(requests.isEmpty());
+			assertEquals(1, requests.size());
+			assertTrue(requests.get(0).contains("\"name\":\"valid\""));
+			assertFalse(requests.get(0).contains("\"name\":\"cart\""));
 		}
 	}
 
