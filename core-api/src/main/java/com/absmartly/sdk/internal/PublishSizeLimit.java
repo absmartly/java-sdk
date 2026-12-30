@@ -40,7 +40,24 @@ public final class PublishSizeLimit extends RuntimeException {
 	}
 
 	private static final ObjectMapper PLAIN = new ObjectMapper();
-	private static final ObjectWriter WRITER = PLAIN.writer();
+	private static final ObjectWriter WRITER = new ObjectMapper().registerModule(valueModule()).writer();
+
+	private static SimpleModule valueModule() {
+		final SimpleModule module = new SimpleModule();
+		module.addSerializer(Captured.class, new JsonSerializer<Captured>() {
+			@Override
+			public void serialize(Captured value, JsonGenerator generator, SerializerProvider provider)
+					throws IOException {
+				if (value.source == null) {
+					generator.writeNull();
+				} else {
+					provider.findValueSerializer(value.source.getClass(), null).serialize(value.source, generator,
+							provider);
+				}
+			}
+		});
+		return module;
+	}
 
 	public static ObjectMapper mapper() {
 		final SimpleModule module = new SimpleModule();
@@ -132,7 +149,7 @@ public final class PublishSizeLimit extends RuntimeException {
 		}
 
 		private static ObjectWriter replayWriter() {
-			final SimpleModule module = new SimpleModule();
+			final SimpleModule module = valueModule();
 			module.setSerializerModifier(new BeanSerializerModifier() {
 				@Override
 				public JsonSerializer<?> modifySerializer(SerializationConfig config, BeanDescription bean,
@@ -205,7 +222,7 @@ public final class PublishSizeLimit extends RuntimeException {
 			}
 			if (json == null) {
 				try {
-					json = new String(encode(writer, source, true), StandardCharsets.UTF_8);
+					json = new String(encode(writer, this, true), StandardCharsets.UTF_8);
 				} catch (PublishSizeLimit failure) {
 					oversized = true;
 					throw failure;
@@ -240,7 +257,7 @@ public final class PublishSizeLimit extends RuntimeException {
 			if (snapshot != null) {
 				return snapshot.json();
 			}
-			final String encoded = new String(encode(replay.writer(), source, true), StandardCharsets.UTF_8);
+			final String encoded = new Captured(source, replay.writer()).json();
 			replay.commit();
 			return encoded;
 		}

@@ -45,6 +45,7 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 
@@ -499,6 +500,7 @@ class ContextTest extends TestUtils {
 		assertEquals("value", context.getAttribute("private"));
 	}
 
+	@JsonTypeInfo(use = JsonTypeInfo.Id.NAME)
 	static final class Cart {
 		@JsonSerialize(contentUsing = ToStringSerializer.class)
 		public Iterable<Integer> ids = () -> Arrays.asList(42).iterator();
@@ -506,18 +508,27 @@ class ContextTest extends TestUtils {
 		public Iterator<String> empty = Collections.<String> emptyList().iterator();
 	}
 
-	@Test
-	void splitAttributesRetainJacksonFieldSettingsOnRetry() throws Exception {
+	@JsonTypeInfo(use = JsonTypeInfo.Id.NAME)
+	static final class Items implements Iterable<Integer> {
+		@Override
+		public Iterator<Integer> iterator() {
+			return Arrays.asList(42).iterator();
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void attributeRetryPreservesJacksonFieldSettingsAndTypeIds(boolean iterable) throws Exception {
 		final List<String> requests = new ArrayList<>();
 		eventHandler = recordingHandler(requests, false, 401, 200);
 		final Context context = createReadyContext();
-		context.setAttribute("cart", new Cart());
+		context.setAttribute("cart", iterable ? new Items() : new Cart());
 		context.track("checkout", null);
 		assertThrows(ExecutionException.class, () -> context.publishAsync().get(5, TimeUnit.SECONDS));
 		context.publishAsync().get(5, TimeUnit.SECONDS);
 		assertEquals(2, requests.size());
 		for (String body : requests) {
-			assertTrue(body.contains("\"value\":{\"ids\":[\"42\"]}"), body);
+			assertTrue(body.contains(iterable ? "\"value\":[42]" : "\"value\":{\"ids\":[\"42\"]}"), body);
 		}
 	}
 
