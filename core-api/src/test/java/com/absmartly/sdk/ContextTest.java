@@ -33,9 +33,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 
@@ -116,6 +119,11 @@ class ContextTest extends TestUtils {
 	ScheduledExecutorService scheduler;
 	TestJson.Deserializer deser = new TestJson.Deserializer();
 	Clock clock = Clock.fixed(1_620_000_000_000L);
+
+	@AfterEach
+	void releaseMocks() {
+		Mockito.framework().clearInlineMocks();
+	}
 
 	@BeforeEach
 	void setUp() {
@@ -322,6 +330,17 @@ class ContextTest extends TestUtils {
 		assertEquals(Arrays.asList("goal2999", "goal3000", "new"),
 				Arrays.stream(attempts.get(2).goals).map(goal -> goal.name).collect(Collectors.toList()));
 		assertEquals(0, context.pendingEventCount());
+
+		context.setUnit("fourth", "4");
+		for (int i = 0; i < 3000; i++) {
+			context.track("next" + i, null);
+		}
+		context.publish();
+		assertEquals(5, attempts.size());
+		assertEquals(4, attempts.get(3).units.length);
+		assertEquals(2250, attempts.get(3).goals.length);
+		assertEquals(750, attempts.get(4).goals.length);
+		assertEquals("next2250", attempts.get(4).goals[0].name);
 	}
 
 	@Test
@@ -669,11 +688,11 @@ class ContextTest extends TestUtils {
 		final Runnable followUp = timers.poll(5, TimeUnit.SECONDS);
 		assertNotNull(followUp);
 		followUp.run();
-		context.close();
 		assertEquals(2, requests.size());
 		assertTrue(requests.get(1).contains("old"));
 		assertTrue(requests.get(1).contains("new"));
 		assertTrue(timers.isEmpty());
+		context.close();
 	}
 
 	@Test
@@ -703,16 +722,21 @@ class ContextTest extends TestUtils {
 		assertEquals(0, context.pendingEventCount());
 	}
 
-	@Test
-	void closeDrainsAReservedPublishEvenWhenLoadingFails() throws Exception {
-		final List<String> requests = new ArrayList<>();
-		final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
+	private Context loadingContextWithDelayedPublish(List<String> requests,
+			CompletableFuture<Transport.Response> first) {
 		eventHandler = new Client("https://localhost/v1", "key", "app", "dev", null, request -> {
 			requests.add(new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
 			return requests.size() == 1 ? first
 					: CompletableFuture.completedFuture(new Transport.Response(200, "OK", null));
 		}, Runnable::run);
-		final Context context = createContext(dataFuture);
+		return createContext(dataFuture);
+	}
+
+	@Test
+	void closeDrainsAReservedPublishEvenWhenLoadingFails() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
+		final Context context = loadingContextWithDelayedPublish(requests, first);
 		context.track("first", null);
 		final CompletableFuture<Void> initial = context.publishAsync();
 		context.track("waiting", null);
@@ -726,6 +750,38 @@ class ContextTest extends TestUtils {
 		assertTrue(context.isClosed());
 		assertEquals(2, requests.size());
 		assertTrue(requests.get(1).contains("waiting"));
+		assertEquals(0, context.pendingEventCount());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void failedLoadExcludesLaterEventsFromActivePublish(boolean reserved) throws Exception {
+		final List<String> requests = new ArrayList<>();
+		final CompletableFuture<Transport.Response> first = new CompletableFuture<>();
+		final Context context = loadingContextWithDelayedPublish(requests, first);
+		context.track("first", null);
+		final CompletableFuture<Void> initial = context.publishAsync();
+		context.track("waiting", null);
+		final CompletableFuture<Void> waiting = reserved ? context.publishAsync() : initial;
+		dataFuture.completeExceptionally(new RuntimeException("load failed"));
+		context.awaitLoad();
+		assertTrue(context.isFailed());
+		context.track("afterFailure", null);
+		context.treatment("failedExperiment");
+		assertEquals(3, context.pendingEventCount());
+		final CompletableFuture<Void> close = context.closeAsync();
+		assertFalse(close.isDone());
+		first.complete(new Transport.Response(200, "OK", null));
+		initial.get(5, TimeUnit.SECONDS);
+		waiting.get(5, TimeUnit.SECONDS);
+		close.get(5, TimeUnit.SECONDS);
+		assertTrue(context.isClosed());
+		assertEquals(reserved ? 2 : 1, requests.size());
+		if (reserved) {
+			assertTrue(requests.get(1).contains("waiting"));
+			assertFalse(requests.get(1).contains("afterFailure"));
+			assertFalse(requests.get(1).contains("failedExperiment"));
+		}
 		assertEquals(0, context.pendingEventCount());
 	}
 

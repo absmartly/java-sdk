@@ -119,7 +119,7 @@ a client-side context.
 |---|---|
 | `LOADING` | The data is being fetched. Reads throw `ContextNotReadyException`. |
 | `READY` | Reads and writes work. |
-| `FAILED` | The data could not be loaded; `context.failure()` says why. The context still works with no experiments: every treatment is 0 and every variable its default, and nothing is published. |
+| `FAILED` | The data could not be loaded; `context.failure()` says why. The context still works with no experiments: every treatment is 0 and every variable its default, and no new publishes start. A previously requested publish can finish. |
 | `CLOSING` | `close()` is publishing the pending events. Writes throw `ContextClosedException`. |
 | `CLOSED` | Closed. Writes throw `ContextClosedException`. |
 
@@ -313,6 +313,8 @@ the publish fails. Several publishes may be needed to reach all deliverable even
 with the remaining deferred events.
 
 With the built-in publisher, concurrent calls share one follow-up request sequence for new events.
+If the initial context load fails, a publish already in progress and its previously requested follow-up can
+finish. Events tracked after the load failure still count as pending until a flush, but never reach the collector.
 If a timer fires during a publish that fails, new events get one more automatic attempt after the publish delay.
 The default JDK transport limits each PUT attempt to 30 seconds. Set `requestTimeout` to override it.
 Close waits for an active publish. If it fails, close also fails and leaves the
