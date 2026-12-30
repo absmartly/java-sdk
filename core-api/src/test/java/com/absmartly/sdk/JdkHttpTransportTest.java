@@ -1092,8 +1092,10 @@ class JdkHttpTransportTest {
 		build.setAccessible(true);
 		try (JdkHttpTransport transport = JdkHttpTransport.create()) {
 			for (String method : new String[]{"GET", "PUT"}) {
-				final Transport.Request request = new Transport.Request(method, base.resolve("/context"), Map.of(), null);
-				final java.net.http.HttpRequest http = (java.net.http.HttpRequest) build.invoke(transport, request, false);
+				final Transport.Request request = new Transport.Request(method, base.resolve("/context"), Map.of(),
+						null);
+				final java.net.http.HttpRequest http = (java.net.http.HttpRequest) build.invoke(transport, request,
+						false);
 				assertEquals("PUT".equals(method) ? Duration.ofSeconds(30) : null, http.timeout().orElse(null));
 			}
 		}
