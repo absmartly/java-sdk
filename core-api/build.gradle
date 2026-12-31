@@ -25,7 +25,7 @@ configurations {
 }
 
 tasks.register("testJacksonNext", Test) {
-	description = "Runs the JSON decoding tests against Jackson ${jacksonNextVersion}."
+	description = "Runs JSON decoding and publish notification tests against Jackson ${jacksonNextVersion}."
 	group = "verification"
 	testClassesDirs = sourceSets.test.output.classesDirs
 	classpath = sourceSets.test.output + sourceSets.main.output + configurations.jacksonNextTestRuntime
@@ -33,6 +33,10 @@ tasks.register("testJacksonNext", Test) {
 	jvmArgs test.jvmArgs
 	filter {
 		includeTestsMatching "com.absmartly.sdk.DefaultContextDataDeserializerTest"
+		includeTestsMatching "com.absmartly.sdk.ContextTest.splitNotifications*"
+		includeTestsMatching "com.absmartly.sdk.ContextTest.forwardingRetryKeepsNestedItems*"
+		includeTestsMatching "com.absmartly.sdk.ContextTest.builtIn*"
+		includeTestsMatching "com.absmartly.sdk.ContextTest.forwardingRetryCannotSendAPartialIterator*"
 	}
 	jacoco {
 		enabled = false

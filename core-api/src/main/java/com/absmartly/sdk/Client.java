@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory;
 
 import com.absmartly.sdk.internal.AsyncExecutor;
 import com.absmartly.sdk.internal.Futures;
+import com.absmartly.sdk.internal.PublishSizeLimit;
 import com.absmartly.sdk.internal.SdkVersion;
 import com.absmartly.sdk.json.ContextData;
 import com.absmartly.sdk.json.PublishEvent;
@@ -75,8 +76,8 @@ public class Client implements Closeable {
 			deserializer_ = new DefaultContextDataDeserializer();
 		}
 
-		if (serializer_ == null) {
-			serializer_ = new DefaultContextEventSerializer();
+		if (serializer_ == null || usesDefaultSerializer()) {
+			serializer_ = new DefaultContextEventSerializer(true);
 		}
 
 		headers_ = new HashMap<String, String>(6);
@@ -143,7 +144,31 @@ public class Client implements Closeable {
 		return dataFuture;
 	}
 
+	private static boolean singleton(PublishEvent event) {
+		return (event.goals == null ? 0 : event.goals.length)
+				+ (event.exposures == null ? 0 : event.exposures.length) == 1;
+	}
+
+	static final class PayloadTooLarge extends Exception {
+		private static final long serialVersionUID = 1L;
+
+		PayloadTooLarge(String message) {
+			super(message);
+		}
+	}
+
+	boolean usesDefaultSerializer() {
+		return serializer_.getClass() == DefaultContextEventSerializer.class
+				&& ((DefaultContextEventSerializer) serializer_).usesDefaultWriter();
+	}
+
 	CompletableFuture<Void> publish(@Nonnull final PublishEvent event) {
+		return publish(event, false, null);
+	}
+
+	CompletableFuture<Void> publish(@Nonnull final PublishEvent event, final boolean forwarding,
+			final PublishSizeLimit.Replay replay) {
+		final boolean useFullLimit = forwarding || singleton(event);
 		final CompletableFuture<Void> publishFuture = Futures.incomplete();
 		final Executor executor = executor_ != null ? executor_ : AsyncExecutor.get();
 
@@ -151,7 +176,16 @@ public class Client implements Closeable {
 				.supplyAsync(new Supplier<byte[]>() {
 					@Override
 					public byte[] get() {
-						return serializer_.serialize(event);
+						final byte[] bytes = replay != null && usesDefaultSerializer()
+								? ((DefaultContextEventSerializer) serializer_).serialize(event, forwarding, replay)
+								: serializer_.serialize(event);
+						if (bytes == null) {
+							throw new IllegalStateException("Failed to serialize publish request");
+						}
+						if (bytes.length > PublishSizeLimit.bytes(useFullLimit)) {
+							throw new PublishSizeLimit();
+						}
+						return bytes;
 					}
 				}, executor)
 				.thenCompose(new Function<byte[], CompletionStage<HTTPClient.Response>>() {
@@ -167,7 +201,9 @@ public class Client implements Closeable {
 						if ((code / 100) == 2) {
 							publishFuture.complete(null);
 						} else {
-							publishFuture.completeExceptionally(new Exception(response.getStatusMessage()));
+							publishFuture.completeExceptionally(
+									code == 413 ? new PayloadTooLarge(response.getStatusMessage())
+											: new Exception(response.getStatusMessage()));
 						}
 					}
 				})

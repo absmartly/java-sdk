@@ -9,6 +9,8 @@ import org.apache.hc.client5.http.HttpRequestRetryStrategy;
 import org.apache.hc.core5.http.HttpRequest;
 import org.apache.hc.core5.http.HttpResponse;
 import org.apache.hc.core5.http.protocol.HttpContext;
+import org.apache.hc.core5.http2.H2Error;
+import org.apache.hc.core5.http2.H2StreamResetException;
 import org.apache.hc.core5.util.TimeValue;
 
 public class DefaultHTTPClientRetryStrategy implements HttpRequestRetryStrategy {
@@ -22,6 +24,13 @@ public class DefaultHTTPClientRetryStrategy implements HttpRequestRetryStrategy 
 	@Override
 	public boolean retryRequest(final HttpRequest request, final IOException exception, final int execCount,
 			final HttpContext context) {
+		final boolean socketTimeout = exception instanceof java.net.SocketTimeoutException
+				&& !(exception instanceof org.apache.hc.client5.http.ConnectTimeoutException);
+		final boolean streamTimeout = exception instanceof H2StreamResetException
+				&& ((H2StreamResetException) exception).getCode() == H2Error.NO_ERROR.getCode();
+		if ("PUT".equals(request.getMethod()) && (socketTimeout || streamTimeout)) {
+			return false;
+		}
 		return execCount <= maxRetries_;
 	}
 

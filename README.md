@@ -450,6 +450,70 @@ You can explicitly call the `publish()` or `publishAsync()` methods.
 context.publish();
 ```
 
+The built-in publisher sends large queues as sequential requests. It targets 9 MiB of UTF-8 JSON per request and budgets
+9,000 messages, counting each event once per unit. A single event can use the full 10 MiB body limit.
+If the collector replies with HTTP 413, the SDK tries smaller batches. It keeps an event that cannot fit
+on its own pending, reports a failed publish and lets other events through. Later publishes favour new and untried events.
+If these also exceed a local or remote size limit, the next publish reserves a turn for a previously rejected event.
+This can change delivery order.
+Two consecutive single-event rejections for size or incomplete iterator data stop that publish attempt.
+After the first remote 413 the SDK makes at most 32 more batch attempts per publish. If any events remain,
+the publish fails. Several publishes may be needed to reach all deliverable events. Interrupted retries resume
+with the remaining deferred events.
+
+A custom `ContextEventHandler` receives the entire snapshot once per publish, as in previous versions.
+It controls its own request limits and retries. If it forwards the snapshot to `DefaultContextEventHandler`,
+the client accepts requests up to 10 MiB. The SDK keeps the whole snapshot pending if the handler fails.
+The handler receives separate arrays and copies of unit and attribute records.
+Replacing an array or one of its entries does not replace the retry queue. A forwarding handler
+can change goal properties before retrying. The default writer reads the edited map and reuses the data
+from unchanged iterators, including one-shot items inside maps returned by a repeatable iterable.
+
+With the default serializer, the built-in publisher reuses each measured goal throughout a publish,
+including local splits and retries after HTTP 413. If delivery fails, the next publish or close reads
+repeatable nested values again. For example, you can clear an oversized list after a failed publish
+and retry. The SDK keeps unchanged one-shot items in ordinary maps and sequences. Use repeatable
+values for bean fields and polymorphic sequences. If an iterator itself exceeded the limit or failed
+partway through encoding, every goal using that iterator in the same context fails, even on a later
+publish or close. Other goals can still be delivered. Replace the failed iterator with a fresh one
+before retrying. Do not share one-shot values across contexts.
+
+The default writer caches the encoded sequence for each live iterator in the context. Deeply nested
+iterators can each hold a copy of the same data, so memory use can exceed the request size. The SDK
+uses weak references to the iterators and removes expired entries on subsequent publishes.
+
+The built-in publisher captures complex attribute values once per publish when using the default serializer,
+including an explicitly configured `new DefaultContextEventSerializer()`. Split publish notifications with this
+serializer contain separate JSON copies of complex attributes and goal properties, so changing one
+notification cannot change the next request. Immutable numbers in top-level goal properties keep their Java types.
+Mutable numbers such as `AtomicInteger` are captured by value.
+The copies preserve the numeric values sent, including large integers and precise decimals. Java types can
+differ from the original values. Jackson still controls the encoding of annotated bean fields.
+Use repeatable attribute values when supplying a custom handler.
+Custom serializers and supplied Jackson writers still control how they encode the original values.
+
+With the built-in publisher, concurrent calls share one follow-up request sequence for new events.
+If the initial context load fails, a publish already in progress and its previously requested follow-up can
+finish. A publish-error callback can request a retry of earlier events. Events tracked after the load failure
+still count as pending until a flush, but never reach the collector.
+If a timer fires during a publish that fails, new events get one more automatic attempt after the publish delay.
+The default HTTP client uses a 30-second response timeout for PUT requests.
+Close waits for an active publish. If it fails, close also fails and leaves the
+context open for another attempt. While the context is open, calling `close()` or `publish()` from the publish or publish-error
+logger starts the operation without waiting on the callback itself. Use the async forms to observe completion.
+
+A failed publish reports one error to the logger, including when a timer started it.
+Limit retries requested by an error callback. Each failed retry can invoke the callback again.
+Inside a publish or publish-error callback, do not block on a publish or close future. It may need
+that callback to return before it can complete.
+
+Each accepted request emits its own publish event. If a later request fails, only rejected and unsent events
+return to the queue ahead of newly tracked events. Retry by publishing again. A timeout after the collector
+accepted a request can still cause duplicates. The queue lives in memory and can grow during a prolonged outage.
+
+A custom `ContextEventHandler` controls its own serialisation and network limits. The built-in client checks
+the final byte count even when you supply a custom serialiser.
+
 ### Finalizing
 
 The `close()` and `closeAsync()` methods will ensure all events have been published to the A/B Smartly collector, like `publish()`, and will also "seal" the context, throwing an error if any method that could generate an event is called.
@@ -522,7 +586,7 @@ contextConfig.setEventLogger(new CustomEventLogger());
 | `Error`    | `Context` receives an error                                | `Throwable` object                     |
 | `Ready`    | `Context` turns ready                                      | `ContextData` used to initialize       |
 | `Refresh`  | `Context.refresh()` method succeeds                        | `ContextData` used to refresh          |
-| `Publish`  | `Context.publish()` method succeeds                        | `PublishEvent` sent to collector       |
+| `Publish`  | An individual publish request succeeds                        | `PublishEvent` sent to collector       |
 | `Exposure` | `Context.getTreatment()` succeeds on first exposure        | `Exposure` enqueued for publishing     |
 | `Goal`     | `Context.track()` method succeeds                          | `GoalAchievement` enqueued for publishing |
 | `Close`    | `Context.close()` method succeeds the first time           | `null`                                 |
