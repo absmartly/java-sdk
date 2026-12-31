@@ -35,6 +35,8 @@ tasks.register("testJacksonNext", Test) {
 		includeTestsMatching "com.absmartly.sdk.DefaultContextDataDeserializerTest"
 		includeTestsMatching "com.absmartly.sdk.ContextTest.splitNotifications*"
 		includeTestsMatching "com.absmartly.sdk.ContextTest.forwardingRetryKeepsNestedItems*"
+		includeTestsMatching "com.absmartly.sdk.ContextTest.builtIn*"
+		includeTestsMatching "com.absmartly.sdk.ContextTest.forwardingRetryCannotSendAPartialIterator*"
 	}
 	jacoco {
 		enabled = false

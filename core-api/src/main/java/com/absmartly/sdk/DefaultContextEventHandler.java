@@ -13,7 +13,9 @@ public class DefaultContextEventHandler implements ContextEventHandler {
 
 	@Override
 	public CompletableFuture<Void> publish(@Nonnull final Context context, @Nonnull final PublishEvent event) {
-		return context.hasCustomEventHandler() ? client_.publish(event, true) : client_.publish(event);
+		final boolean forwarding = context.hasCustomEventHandler();
+		return forwarding || usesDefaultSerializer() ? client_.publish(event, forwarding, context.publishReplay())
+				: client_.publish(event);
 	}
 
 	boolean usesDefaultSerializer() {

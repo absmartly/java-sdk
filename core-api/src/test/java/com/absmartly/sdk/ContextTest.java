@@ -980,6 +980,117 @@ class ContextTest extends TestUtils {
 		}
 	}
 
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void builtInRejectsEveryAliasOfAPartialIterator(boolean oversized) throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, oversized, 200, 200, 200, 200);
+		final Context context = createReadyContext();
+		final char[] padding = new char[oversized ? 10 * 1024 * 1024 + 100000 : 0];
+		Arrays.fill(padding, 'x');
+		final Iterator<Object> items = Arrays.asList("sku1", oversized ? new String(padding) : new Object(), "sku2")
+				.iterator();
+		final Map<String, Object> cart = mapOf("items", items);
+		context.track("one", cart);
+		context.track("two", cart);
+		assertThrows(ExecutionException.class, () -> context.publishAsync().get(10, TimeUnit.SECONDS));
+		assertEquals(2, context.getPendingCount());
+		assertTrue(requests.isEmpty());
+		context.track("late", mapOf("nested", Arrays.asList(mapOf("items", items))));
+		context.track("valid", null);
+		for (int i = 0; i < 4; i++) {
+			assertThrows(ExecutionException.class, () -> context.publishAsync().get(5, TimeUnit.SECONDS));
+		}
+		assertThrows(ExecutionException.class, () -> context.closeAsync().get(5, TimeUnit.SECONDS));
+		assertEquals(1, requests.size(), requests.toString());
+		assertTrue(requests.get(0).contains("\"name\":\"valid\""));
+		assertFalse(requests.get(0).contains("items"));
+		assertEquals(3, context.getPendingCount());
+		assertFalse(context.isClosed());
+	}
+
+	@Test
+	void builtInSharesCompletedItemsAcrossSplitsAndCorrectedRetries() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, false, 413, 200, 503, 200);
+		final Context context = createReadyContext();
+		final List<String> values = new ArrayList<>(Arrays.asList("original"));
+		final Iterator<String> items = Arrays.asList("sku1", "sku2").iterator();
+		context.track("one", mapOf("items", items));
+		context.track("two", mapOf("items", (Iterable<String>) () -> items, "values", values));
+		assertThrows(ExecutionException.class, () -> context.publishAsync().get(5, TimeUnit.SECONDS));
+		assertEquals(1, context.getPendingCount());
+		values.clear();
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(0, context.getPendingCount());
+		assertEquals(4, requests.size());
+		final String expected = "\"items\":[\"sku1\",\"sku2\"]";
+		assertNotEquals(requests.get(0).indexOf(expected), requests.get(0).lastIndexOf(expected));
+		for (String request : requests) {
+			assertTrue(request.contains(expected), request);
+			assertFalse(request.contains("\"items\":[]"), request);
+		}
+		assertTrue(requests.get(2).contains("\"values\":[\"original\"]"));
+		assertTrue(requests.get(3).contains("\"values\":[]"));
+		assertFalse(requests.get(3).contains("\"name\":\"one\""));
+	}
+
+	@Test
+	void builtInSharesItemsWithAttributesWhenCorrectingAFailedCart() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		eventHandler = recordingHandler(requests, true, 200);
+		final Context context = createReadyContext();
+		final Iterator<String> keep = Arrays.asList("sku3").iterator();
+		context.setAttribute("keep", keep);
+		final Map<String, Object> cart = new TreeMap<>();
+		cart.put("items", Arrays.asList("sku1", new Object(), "sku2").iterator());
+		cart.put("keep", keep);
+		context.track("one", mapOf("cart", cart));
+		context.track("two", mapOf("cart", cart));
+		assertThrows(ExecutionException.class, () -> context.publishAsync().get(5, TimeUnit.SECONDS));
+		assertEquals(2, context.getPendingCount());
+		assertTrue(requests.isEmpty());
+		cart.put("items", Arrays.asList("fixed").iterator());
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(0, context.getPendingCount());
+		assertEquals(1, requests.size());
+		final String body = requests.get(0);
+		assertTrue(body.contains("\"value\":[\"sku3\"]"), body);
+		final String expected = "\"items\":[\"fixed\"],\"keep\":[\"sku3\"]";
+		assertNotEquals(body.indexOf(expected), body.lastIndexOf(expected), body);
+		assertFalse(body.contains("sku2"));
+	}
+
+	@Test
+	void forwardingRetryCannotSendAPartialIteratorThroughAnotherGoal() throws Exception {
+		final List<String> requests = new ArrayList<>();
+		final ContextEventHandler delegate = recordingHandler(requests, false, 200);
+		final AtomicInteger attempts = new AtomicInteger();
+		eventHandler = (context, event) -> {
+			final int attempt = attempts.incrementAndGet();
+			if (attempt > 1) {
+				event.goals[1].properties = new TreeMap<>(event.goals[1].properties);
+				event.goals[attempt - 2].properties.put("items", Arrays.asList("fixed"));
+			}
+			return delegate.publish(context, event);
+		};
+		final Context context = createReadyContext();
+		final Map<String, Object> cart = mapOf("items", Arrays.asList("sku1", new Object(), "sku2").iterator());
+		context.track("one", cart);
+		context.track("two", cart);
+		for (int i = 0; i < 2; i++) {
+			assertThrows(ExecutionException.class, () -> context.publishAsync().get(5, TimeUnit.SECONDS));
+			assertTrue(requests.isEmpty());
+			assertEquals(2, context.getPendingCount());
+		}
+		context.closeAsync().get(5, TimeUnit.SECONDS);
+		assertEquals(1, requests.size());
+		final String expected = "\"items\":[\"fixed\"]";
+		assertNotEquals(requests.get(0).indexOf(expected), requests.get(0).lastIndexOf(expected));
+		assertFalse(requests.get(0).contains("sku2"));
+		assertEquals(0, context.getPendingCount());
+	}
+
 	@Test
 	void oversizedIteratorCannotBecomeAnEmptySuccessfulRetry() {
 		final HTTPClient http = mock(HTTPClient.class);

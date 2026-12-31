@@ -474,8 +474,13 @@ including local splits and retries after HTTP 413. If delivery fails, the next p
 repeatable nested values again. For example, you can clear an oversized list after a failed publish
 and retry. The SDK keeps unchanged one-shot items in ordinary maps and sequences. Use repeatable
 values for bean fields and polymorphic sequences. If an iterator itself exceeded the limit or failed
-partway through encoding, reusing it fails. A later publish can isolate the failed goal and deliver
-other goals without sending a partial sequence.
+partway through encoding, every goal using that iterator in the same context fails, even on a later
+publish or close. Other goals can still be delivered. Replace the failed iterator with a fresh one
+before retrying. Do not share one-shot values across contexts.
+
+The default writer caches the encoded sequence for each live iterator in the context. Deeply nested
+iterators can each hold a copy of the same data, so memory use can exceed the request size. The SDK
+uses weak references to the iterators and removes expired entries on subsequent publishes.
 
 The built-in publisher captures complex attribute values once per publish when using the default serializer,
 including an explicitly configured `new DefaultContextEventSerializer()`. Split publish notifications with this

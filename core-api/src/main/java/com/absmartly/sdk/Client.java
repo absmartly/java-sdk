@@ -163,10 +163,11 @@ public class Client implements Closeable {
 	}
 
 	CompletableFuture<Void> publish(@Nonnull final PublishEvent event) {
-		return publish(event, false);
+		return publish(event, false, null);
 	}
 
-	CompletableFuture<Void> publish(@Nonnull final PublishEvent event, final boolean forwarding) {
+	CompletableFuture<Void> publish(@Nonnull final PublishEvent event, final boolean forwarding,
+			final PublishSizeLimit.Replay replay) {
 		final boolean useFullLimit = forwarding || singleton(event);
 		final CompletableFuture<Void> publishFuture = Futures.incomplete();
 		final Executor executor = executor_ != null ? executor_ : AsyncExecutor.get();
@@ -175,8 +176,8 @@ public class Client implements Closeable {
 				.supplyAsync(new Supplier<byte[]>() {
 					@Override
 					public byte[] get() {
-						final byte[] bytes = forwarding && usesDefaultSerializer()
-								? ((DefaultContextEventSerializer) serializer_).serialize(event, true)
+						final byte[] bytes = replay != null && usesDefaultSerializer()
+								? ((DefaultContextEventSerializer) serializer_).serialize(event, forwarding, replay)
 								: serializer_.serialize(event);
 						if (bytes == null) {
 							throw new IllegalStateException("Failed to serialize publish request");

@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonGenerator;
@@ -148,23 +149,6 @@ public final class PublishSizeLimit extends RuntimeException {
 				&& type != Short.class && type != Byte.class && type != BigInteger.class && type != BigDecimal.class;
 	}
 
-	public static void prepare(GoalAchievement[] goals, boolean forwarding) {
-		if (goals == null) {
-			return;
-		}
-		for (GoalAchievement goal : goals) {
-			if (goal == null || goal.properties == null || goal.properties instanceof GoalProperties) {
-				continue;
-			}
-			for (Object value : goal.properties.values()) {
-				if (complex(value)) {
-					goal.properties = new GoalProperties(goal.properties, forwarding);
-					break;
-				}
-			}
-		}
-	}
-
 	public static void retry(GoalAchievement goal) {
 		if (goal.properties instanceof GoalProperties) {
 			final GoalProperties properties = (GoalProperties) goal.properties;
@@ -195,8 +179,9 @@ public final class PublishSizeLimit extends RuntimeException {
 	public static final class Replay {
 		private static final ObjectWriter REPLAY_WRITER = replayWriter();
 		private static final String INCOMPLETE = "";
+		private static final String OVERSIZED = "oversized";
 		private final ReferenceQueue<Object> stale = new ReferenceQueue<Object>();
-		private final Map<Cursor, String> iterators = new HashMap<Cursor, String>();
+		private final ConcurrentHashMap<Cursor, String> iterators = new ConcurrentHashMap<Cursor, String>();
 
 		private static final class Cursor extends WeakReference<Object> {
 			private final int hash;
@@ -277,29 +262,50 @@ public final class PublishSizeLimit extends RuntimeException {
 		private String capture(Object iterator) throws IOException {
 			removeStaleCursors();
 			final Cursor key = new Cursor(iterator, stale);
-			final String saved = iterators.get(key);
+			final String saved = iterators.putIfAbsent(key, INCOMPLETE);
 			if (INCOMPLETE.equals(saved)) {
 				throw new IncompleteIterator();
+			}
+			if (OVERSIZED.equals(saved)) {
+				throw new PublishSizeLimit();
 			}
 			if (saved != null) {
 				return saved;
 			}
-			if (iterators.containsKey(key)) {
-				throw new PublishSizeLimit();
-			}
-			iterators.put(key, INCOMPLETE);
 			try {
 				final String json = new Captured(iterator, writer().withAttribute(Sequence.class, iterator)).json();
 				iterators.put(key, json);
 				return json;
 			} catch (PublishSizeLimit failure) {
-				iterators.put(key, null);
+				iterators.put(key, OVERSIZED);
 				throw failure;
 			}
 		}
 
 		private ObjectWriter writer() {
 			return REPLAY_WRITER.withAttribute(Replay.class, this);
+		}
+
+		public void clear() {
+			iterators.clear();
+		}
+
+		public void prepare(GoalAchievement[] goals, boolean forwarding) {
+			removeStaleCursors();
+			if (goals == null) {
+				return;
+			}
+			for (GoalAchievement goal : goals) {
+				if (goal == null || goal.properties == null || goal.properties instanceof GoalProperties) {
+					continue;
+				}
+				for (Object value : goal.properties.values()) {
+					if (complex(value)) {
+						goal.properties = new GoalProperties(goal.properties, forwarding, this);
+						break;
+					}
+				}
+			}
 		}
 
 		public void prepare(Attribute[] attributes) {
@@ -343,11 +349,12 @@ public final class PublishSizeLimit extends RuntimeException {
 	private static final class GoalProperties extends AbstractMap<String, Object> {
 		private final Map<String, Object> source;
 		private final boolean forwarding;
-		private final Replay replay = new Replay();
+		private final Replay replay;
 		private Captured snapshot;
 		private Map<String, Object> numbers;
 
-		GoalProperties(Map<String, Object> source, boolean forwarding) {
+		GoalProperties(Map<String, Object> source, boolean forwarding, Replay replay) {
+			this.replay = replay;
 			this.source = source;
 			this.forwarding = forwarding;
 		}
